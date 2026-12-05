@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 
 from .llm import provider_receipt
 from .melody_evaluation import compare_melodies
-from .music import PARTS, sound_events
+from .music import PARTS, playback_seconds, sound_events
 from .reduction import audit_foreground
 from .storage import Store, digest, read_json, sha256
 
@@ -42,8 +42,13 @@ def in_order_agreement(reference, predicted):
             row.append(previous[j] + 1 if pitch == other else max(previous[j + 1], row[-1]))
         previous = row
     hits = previous[-1]
-    return dict(reference=len(reference), played=len(predicted), matched_in_order=hits,
-                reference_only=len(reference) - hits, score_only=len(predicted) - hits)
+    return dict(
+        reference=len(reference),
+        played=len(predicted),
+        matched_in_order=hits,
+        reference_only=len(reference) - hits,
+        score_only=len(predicted) - hits,
+    )
 
 
 def solo_attacks(part):
@@ -53,13 +58,23 @@ def solo_attacks(part):
     for measure in part.findall("measure"):
         for item in measure:
             if item.tag == "attributes" and item.find("transpose") is not None:
-                transpose = int(item.findtext("transpose/chromatic", "0")) + 12 * int(item.findtext("transpose/octave-change", "0"))
-            if item.tag != "note" or item.find("pitch") is None or item.find("grace") is not None or item.find("cue") is not None:
+                transpose = int(item.findtext("transpose/chromatic", "0")) + 12 * int(
+                    item.findtext("transpose/octave-change", "0")
+                )
+            if (
+                item.tag != "note"
+                or item.find("pitch") is None
+                or item.find("grace") is not None
+                or item.find("cue") is not None
+            ):
                 continue
             voices.add(item.findtext("voice", "1"))
             if item.find("chord") is not None or len(voices) > 1:
                 raise ValueError("Choose a monophonic artist solo for pitch-order comparison")
-            if any(t.get("type") in ("stop","continue") for t in (*item.findall("tie"), *item.findall("notations/tied"))):
+            if any(
+                t.get("type") in ("stop", "continue")
+                for t in (*item.findall("tie"), *item.findall("notations/tied"))
+            ):
                 continue
             base = 12 * (1 + int(item.findtext("pitch/octave"))) + natural[item.findtext("pitch/step")]
             pitches.append(base + float(item.findtext("pitch/alter", "0")) + transpose)
@@ -95,9 +110,12 @@ def artist_inventory(path, solo, scores):
             raise ValueError("Choose one artist part by exact name or ID. Available parts: " + str(names))
         reference = solo_attacks(options[0])
         inventory["written_solo_pitch_order"] = {
-            "artist_part": solo, "basis": "Concert pitches in printed order, ties merged; timing and repeat playback excluded.",
-            **{label: in_order_agreement(reference, [n["pitch"] for n in sound_events(score, "Lead")])
-               for label, score in zip(("previous", "candidate"), scores, strict=True)}
+            "artist_part": solo,
+            "basis": "Concert pitches in printed order, ties merged; timing and repeat playback excluded.",
+            **{
+                label: in_order_agreement(reference, [n["pitch"] for n in sound_events(score, "Lead")])
+                for label, score in zip(("previous", "candidate"), scores, strict=True)
+            },
         }
     return inventory
 
@@ -107,6 +125,15 @@ def describe(run):
     warnings = validation["warnings"]
     themes = audit_foreground(score, evidence) if "ensemble_phrasing" in evidence else {}
     ac = store.read("config.json")["analysis"]
+    last = score["bars"][-1]
+    duration = playback_seconds(score, last["start_tick"] + last["duration_ticks"]) - playback_seconds(
+        score, 0
+    )
+    satb_seconds = sum(
+        playback_seconds(score, n["end"]) - playback_seconds(score, n["start"])
+        for p in ("Soprano", "Alto", "Tenor", "Bass")
+        for n in sound_events(score, p)
+    )
     return dict(
         score_digest=generation["score_digest"],
         evidence_digest=generation["evidence_digest"],
@@ -126,6 +153,7 @@ def describe(run):
         warnings=dict(Counter(w["code"] for w in warnings)),
         long_phrases_by_part=dict(Counter(w["part"] for w in warnings if w["code"] == "long_phrase")),
         unison_seconds=validation.get("texture", {}).get("unison_seconds"),
+        average_sounding_satb=round(satb_seconds / duration, 3),
         close_interval_seconds=(validation.get("sonority") or {}).get("close_interval_seconds"),
         theme_attacks=themes.get("theme_attacks"),
         scored_theme_attacks=themes.get("theme_attacks_kept"),
@@ -143,6 +171,12 @@ def assess(previous_dir, candidate_dir, aligned_reference=None, artist_score=Non
     )
     if aligned_reference:
         ref = read_json(aligned_reference)
+        if (
+            artist_score
+            and ref.get("human_score_sha256")
+            and ref["human_score_sha256"] != sha256(artist_score)
+        ):
+            raise ValueError("The recording-aligned reference identifies a different artist's score")
         match = compare_melodies(previous[1], candidate[1], ref)
         result["melody"] = {k: v for k, v in match.items() if k != "part_selection"}
         result["melody"]["reference_file_sha256"] = sha256(aligned_reference)

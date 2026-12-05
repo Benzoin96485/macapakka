@@ -128,6 +128,9 @@ class MusicalInvariants(Base):
             check_evidence(e)
         from vibacappella.analysis import prepare
         run = create_run(Path(self.tmp.name)/"fixture.wav", self.cfg, Path(self.work.name)/"new")
+        with self.assertRaisesRegex(ValueError, "original recording"):
+            prepare(run, self.cfg, Path(self.work.name)/"unopened.json")
+        self.cfg["arrangement"]["engine"] = "composer"
         e = copy.deepcopy(self.evidence); e["audio_sha256"] = "wrong"
         write_json(Path(self.work.name)/"bad.json", e)
         with self.assertRaisesRegex(ValueError, "hash"):
@@ -306,6 +309,18 @@ class AgentRuntime(Base):
 
 
 class ProviderContract(Base):
+    def test_receipt_uses_only_reported_tokens_and_costs(self):
+        from vibacappella.llm import provider_receipt
+
+        self.store.log("llm_incomplete_response", usage={"total_tokens": None}, cost_usd="unknown")
+        partial = provider_receipt(self.store)
+        self.assertIsNone(partial["reported_cost_usd"])
+        self.assertIsNone(partial["reported_tokens"])
+        self.store.log("llm_response", usage={"total_tokens": 12}, cost_usd="0.001")
+        receipt = provider_receipt(self.store)
+        self.assertEqual((receipt["responses"], receipt["cost_reports"]), (2, 1))
+        self.assertEqual((receipt["reported_tokens"], receipt["reported_cost_usd"]), (12, 0.001))
+
     def configure(self, mode="native"):
         self.cfg["llm"].update(base_url="https://example.invalid/v1", model="configured-model", tool_mode=mode,
                                 base_url_env="PARLEY_BASE_URL", model_env="PARLEY_MODEL",

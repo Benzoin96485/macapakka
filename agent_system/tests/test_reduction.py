@@ -2,6 +2,7 @@ import json
 import unittest
 from copy import deepcopy
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
 
 from test_composition import fixture
 
@@ -162,7 +163,10 @@ class RecordingReductionTests(unittest.TestCase):
                 times = [secs(i) for i in range(e["timing"]["anchors"][-1]["tick"] // GRID + 1)]
                 old = {p: [None] * (len(times) - 1) for p in ("Lead", "Whistle")}
                 source_lines(e, old)
-                new, moves = recorded_lines(e, times)
+                marked, questions = recorded_lines(e, times)
+                self.assertEqual(marked, old)
+                new, moves = recorded_lines(e, times, move_attacks=True)
+                self.assertEqual(moves, questions)
                 self.assertEqual(list(runs(old["Lead"]))[-1][0], start)
                 self.assertEqual(
                     [(a, b) for a, b, _ in runs(new["Lead"])],
@@ -171,6 +175,33 @@ class RecordingReductionTests(unittest.TestCase):
                 self.assertEqual(moves[0]["source_id"], "target")
                 target["onset_basis"] = "detector"
                 self.assertEqual(recorded_lines(e, times)[1], [])
+
+    def test_review_keeps_identical_audio_with_different_source_credits_comparable(self):
+        from vibacappella.conductor import measure
+        from vibacappella.ensemble_score import event
+
+        cells = {p: [None, None] for p in PARTS}
+        cells["Bass"] = [event(48, "harmonic_support", 60), None]
+        other = deepcopy(cells)
+        other["Bass"][0].update(role="bass", source_ids=["measured"])
+        a, b = [measure(row, [0, 0.12, 0.25]) for row in (cells, other)]
+        self.assertEqual(a["sounding_digest"], b["sounding_digest"])
+        self.assertNotEqual(a["performance_digest"], b["performance_digest"])
+
+    def test_artist_comparison_preserves_reattacks_and_sounding_transposition(self):
+        from vibacappella.assessment import in_order_agreement, solo_attacks
+
+        part = ElementTree.fromstring("""<part><measure><attributes><transpose><chromatic>-2</chromatic></transpose></attributes>
+          <note><pitch><step>D</step><octave>4</octave></pitch><tie type="start"/></note></measure>
+          <measure><note><pitch><step>D</step><octave>4</octave></pitch><tie type="stop"/></note>
+          <note><pitch><step>D</step><octave>4</octave></pitch></note>
+          <note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch></note></measure></part>""")
+        ref = solo_attacks(part)
+        self.assertEqual(ref, [60, 60, 64])
+        matches = in_order_agreement(ref, [60, 64, 62])
+        self.assertEqual(
+            (matches["matched_in_order"], matches["reference_only"], matches["score_only"]), (2, 1, 1)
+        )
 
     def test_global_choice_can_avoid_a_large_leap_at_a_join(self):
         def take(pitch):

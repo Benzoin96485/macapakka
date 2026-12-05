@@ -1,6 +1,6 @@
 # From a recording to a singable ensemble
 
-A new recording enters this path through the usual `vibacappella run` command. Saved evidence containing an older section plan replays through its original arranger. Both paths start with empty staves. A saved score or the artist’s reference arrangement is used only when evaluating an exported edition.
+Select `arrangement.engine = "ensemble"` to use this earlier arranger with `vibacappella run`. Saved evidence containing an older section plan replays through its original arranger. Both paths start with empty staves. A saved score or the artist’s reference arrangement is used only when evaluating an exported edition. The current default is the [recording reduction](RECORDING_REDUCTION.md).
 
 ## What each stage decides
 

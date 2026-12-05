@@ -3,6 +3,7 @@
 No vendor SDK, provider-specific URL, credential persistence or audio uploads.
 """
 import json
+import math
 import time
 import urllib.error
 import urllib.request
@@ -25,11 +26,25 @@ def provider_receipt(store):
     path = store.path("events.jsonl")
     rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     replies = [r for r in rows if r["event"] in ("llm_response", "llm_incomplete_response")]
-    costs = [float(r["cost_usd"]) for r in replies if r.get("cost_usd") is not None]
+    costs, tokens = [], []
+    for reply in replies:
+        count = (reply.get("usage") or {}).get("total_tokens")
+        if isinstance(count, int) and count >= 0:
+            tokens.append(count)
+        try:
+            cost = float(reply.get("cost_usd"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(cost) and cost >= 0:
+            costs.append(cost)
     budget = store.read("budget.json") if store.path("budget.json").is_file() else {}
-    return dict(requests=budget.get("calls", len(replies)), responses=len(replies),
-                reported_tokens=sum((r.get("usage") or {}).get("total_tokens", 0) for r in replies),
-                cost_reports=len(costs), reported_cost_usd=round(sum(costs), 8) if costs else None)
+    return dict(
+        requests=budget.get("calls", len(replies)),
+        responses=len(replies),
+        reported_tokens=sum(tokens) if tokens else None,
+        cost_reports=len(costs),
+        reported_cost_usd=round(sum(costs), 8) if costs else None,
+    )
 
 
 def http_diagnosis(exc):

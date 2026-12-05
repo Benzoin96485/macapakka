@@ -1,6 +1,6 @@
 # macapakka
 
-Generate a seven-part a cappella score and rehearsal audio from a recording. The default arranger preserves the exposed theme, compiles alternative accompaniments for every phrase, and uses Prime to rank the resulting performances. The local rehearsal page lets singers compare the options at the same point in the music. [Design, commands and evaluation](agent_system/docs/RECORDING_REDUCTION.md)
+Generate a seven-part a cappella score and rehearsal audio from a recording. The default arranger preserves detected exposed themes, compiles alternative accompaniments for every phrase, and uses Prime to rank them. The local rehearsal page lets singers compare the options against the recording at the same point in the music. [Design and commands](agent_system/docs/RECORDING_REDUCTION.md) · [两首原录音的结果与试听](agent_system/docs/REBUILD_EVALUATION.md)
 
 ## Development entry points
 

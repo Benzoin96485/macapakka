@@ -18,6 +18,8 @@ def recording_paths(store, analysis, require_stems=False):
     elif mode in ("demucs", "paired"):
         folder = store.path("work/separated") / analysis["demucs_model"] / "input"
         paths = {p.stem: p for p in folder.glob("*.wav")}
+        if mode == "paired" and require_stems and "vocals" not in paths:
+            raise ValueError("Paired separation needs the Demucs vocal stem")
         if mode == "paired" and "vocals" in paths:
             paths["vocals_alt"] = paths["vocals"]
             for name in ("vocals", "accompaniment"):
@@ -37,6 +39,8 @@ def prepare(store, cfg, evidence_file=None):
     original = store.path(state["input"])
     if sha256(original) != state["input_sha256"]:
         raise ValueError("Input changed since this run was created")
+    if evidence_file and cfg["arrangement"].get("engine") == "reduction":
+        raise ValueError("The reduction engine analyzes the original recording. Use a saved legacy engine for imported tables.")
     if store.path("evidence.json").exists():
         e = check_evidence(store.read("evidence.json"))
         if e["audio_sha256"] != state["input_sha256"]:
@@ -47,8 +51,6 @@ def prepare(store, cfg, evidence_file=None):
         e = check_evidence(read_json(evidence_file))
         if e["audio_sha256"] != state["input_sha256"]:
             raise ValueError("Imported evidence hash does not match this audio")
-        if cfg["arrangement"].get("engine") == "reduction":
-            raise ValueError("The reduction engine analyzes the original recording. Use a saved legacy engine for imported tables.")
         store.write("evidence.json", e)
         store.log("import_evidence", sha256=sha256(evidence_file))
         return e

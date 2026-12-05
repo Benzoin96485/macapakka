@@ -48,8 +48,8 @@ def fingerprint(cells):
     return digest({p: list(runs(cells[p])) for p in PARTS})
 
 
-def recorded_lines(evidence, times, whistle_min_confidence=0.8):
-    """Move an attack by at most one subdivision when detector and envelope agree in source time."""
+def recorded_lines(evidence, times, whistle_min_confidence=0.8, *, move_attacks=False):
+    """Flag a corroborated attack displacement. Old experimental specs can replay the proposed moves."""
     length = len(times) - 1
     cells = {p: [None] * length for p in ("Lead", "Whistle")}
     source_lines(evidence, cells, whistle_min_confidence)
@@ -82,6 +82,8 @@ def recorded_lines(evidence, times, whistle_min_confidence=0.8):
                         to_tick=new * GRID,
                     )
                 )
+        if not move_attacks:
+            continue
         row = [None] * length
         for i, (_, b, ev) in enumerate(notes):
             # A legato handoff moves both faces of the same boundary. Real intervening rests survive.
@@ -100,7 +102,8 @@ def audit_foreground(score, evidence, first=1, last=None, whistle_min_confidence
     hi = final["start_tick"] + final["duration_ticks"]
     length = evidence["timing"]["anchors"][-1]["tick"] // GRID
     times = [tick_to_seconds(evidence, i * GRID) for i in range(length + 1)]
-    protected, corrections = recorded_lines(evidence, times, whistle_min_confidence)
+    experimental = score.get("composition_format") == FORMAT and score.get("attack_policy", "move") == "move"
+    protected, corrections = recorded_lines(evidence, times, whistle_min_confidence, move_attacks=experimental)
     differences = {}
     for part, cells in protected.items():
         expected = {
@@ -133,7 +136,8 @@ def audit_foreground(score, evidence, first=1, last=None, whistle_min_confidence
         protected=differences,
         theme_attacks=count,
         theme_attacks_kept=kept,
-        corroborated_attack_moves=sum(lo <= c["to_tick"] < hi for c in corrections),
+        proposed_attack_moves=sum(lo <= c["to_tick"] < hi for c in corrections),
+        corroborated_attack_moves=sum(lo <= c["to_tick"] < hi for c in corrections) if experimental else 0,
     )
 
 
@@ -172,7 +176,7 @@ def voice_path(layers):
 
 
 class Reduction:
-    def __init__(self, evidence, max_seconds, whistle_min_confidence=0.8):
+    def __init__(self, evidence, max_seconds, whistle_min_confidence=0.8, attack_policy="review"):
         self.e = evidence
         self.max_seconds = max_seconds
         self.sections = evidence["performance_sections"]
@@ -188,7 +192,11 @@ class Reduction:
         length = self.bar_edges[-1]
         self.times = [tick_to_seconds(evidence, i * GRID) for i in range(length + 1)]
         self.foreground = {p: [None] * length for p in PARTS}
-        recorded, self.corrections = recorded_lines(evidence, self.times, whistle_min_confidence)
+        if attack_policy not in ("review", "move"):
+            raise ValueError("Unknown recorded-attack policy")
+        self.attack_policy = attack_policy
+        recorded, self.corrections = recorded_lines(evidence, self.times, whistle_min_confidence,
+                                                     move_attacks=attack_policy == "move")
         self.foreground.update(recorded)
         self.owners = []
         for section in self.sections:
@@ -521,7 +529,9 @@ class Reduction:
             composition_format=FORMAT,
             section_directions=directions,
             revision=1,
-            recording_attack_adjustments=self.corrections,
+            recording_attack_adjustments=self.corrections if self.attack_policy == "move" else [],
             arranged_bars=[b["number"] for b in score["bars"]],
         )
+        if self.attack_policy == "review":
+            score.update(attack_policy="review", recording_attack_questions=self.corrections)
         return score

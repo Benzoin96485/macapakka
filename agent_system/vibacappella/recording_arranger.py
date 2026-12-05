@@ -279,7 +279,8 @@ def release_breaths(s, max_seconds):
 def realize(e, plan, title, max_phrase_seconds=10):
     if isinstance(plan, dict) and plan.get("format") == "recording-reduction/1":
         from .reduction import Reduction
-        return Reduction(e, max_phrase_seconds, plan["whistle_min_confidence"]).score(plan, title)
+        return Reduction(e, max_phrase_seconds, plan["whistle_min_confidence"],
+                         plan.get("attack_policy", "move")).score(plan, title)
     if isinstance(plan, dict) and plan.get("format") == "phrase-score/1":
         from .phrase_score import realize_composition
         return realize_composition(e, plan, title, max_phrase_seconds)

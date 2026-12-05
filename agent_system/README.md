@@ -145,8 +145,8 @@ python3 -m vibacappella analyze path/to/song.wav --config my.toml --run-dir runs
 # Continue LLM work or export in the same run
 python3 -m vibacappella resume runs/song-analysis
 
-# Start a new run with corrected evidence matching the audio hash
-python3 -m vibacappella run path/to/song.wav --config my.toml \
+# Replay a historical workflow with imported evidence and its explicit legacy engine
+python3 -m vibacappella run path/to/song.wav --config legacy-engine.toml \
   --evidence corrected-evidence.json --run-dir runs/song-corrected
 
 # Validate, export, or inspect without calling the LLM

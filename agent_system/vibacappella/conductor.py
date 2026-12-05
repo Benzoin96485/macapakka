@@ -12,8 +12,10 @@ from .tool_dialogue import request
 
 def measure(cells, times):
     parts = {}
+    sounding = {}
     for part in PARTS:
         row = list(runs(cells[part]))
+        sounding[part] = [(a, b, n["pitch"], n["velocity"]) for a, b, n in row]
         parts[part] = {
             "attacks": len(row),
             "sounding_seconds": round(sum(times[b] - times[a] for a, b, _ in row), 2),
@@ -38,6 +40,7 @@ def measure(cells, times):
         solo_unison_s=round(unison, 3),
         solo_close_s=round(close, 3),
         performance_digest=fingerprint(cells),
+        sounding_digest=digest(sounding),
     )
 
 
@@ -90,7 +93,7 @@ def plan_reduction(client, store, evidence, max_seconds, whistle_min_confidence=
                 (
                     name
                     for name, old in unique.items()
-                    if old["performance_digest"] == reading["performance_digest"]
+                    if old["sounding_digest"] == reading["sounding_digest"]
                 ),
                 None,
             )
@@ -108,11 +111,12 @@ def plan_reduction(client, store, evidence, max_seconds, whistle_min_confidence=
                 theme_singer=reduction.owners[i],
                 takes=unique,
                 equivalent=equivalents,
+                performances={t: v["performance_digest"] for t,v in takes.items()},
             )
         )
     identity = digest(evidence)
     store.write("agent/reduction/auditions.json", dict(evidence_digest=identity, phrases=rows))
-    form = [{k: v for k, v in row.items() if k != "takes"} for row in rows]
+    form = [{k: v for k, v in row.items() if k not in ("takes", "performances")} for row in rows]
     directions = []
     for start in range(0, len(rows), 8):
         window = rows[start : start + 8]
@@ -203,6 +207,7 @@ def plan_reduction(client, store, evidence, max_seconds, whistle_min_confidence=
         )
     plan = dict(
         format=FORMAT,
+        attack_policy="review",
         evidence_digest=identity,
         whistle_min_confidence=whistle_min_confidence,
         phrases=phrases,

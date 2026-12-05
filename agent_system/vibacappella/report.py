@@ -28,6 +28,7 @@ def create_report(store, root):
             if store.path(path).is_file():
                 item["edits"]=store.read(path)["patch"]["edits"]
             selected.append(item)
+    attack_questions = score.get("recording_attack_questions", [])
     report = {"status": "exported_draft_needs_review", "human_listening_review": False,
               "bars": len(score["bars"]), "roles": dict(counts), "source_alerts": evidence.get("alerts", []),
               "validation": validation, "agent_reviews": score["review_notes"],
@@ -35,6 +36,8 @@ def create_report(store, root):
               "source_review_items": len(form["review_queue"]), "form_file":"form.json","midi_inventory":"playback.json",
               "mixture_attack_file":"mixture-attacks.json" if acoustic else None,
               "audio_backend": render["backend"], "input_sha256": score["source_sha256"]}
+    if attack_questions:
+        report["recording_attack_questions"] = attack_questions
     write_json(root/"review.json", report)
     audio = "mp3" if (root/"audio/Full_Mix.mp3").exists() else "wav"
     rows = "".join(f'<tr><td>{p}</td><td><a href="scores/{p}.pdf">PDF</a> · <a href="scores/{p}.musicxml">MusicXML</a></td>'
@@ -49,7 +52,7 @@ def create_report(store, root):
 <a href="scores/Full_Score.pdf">总谱 PDF</a> · <a href="scores/Full_Score.musicxml">可编辑总谱</a> · <a href="midi/Full_Score.mid">MIDI</a> · <a href="score.json">事件数据</a>
 <p><audio controls preload="none" src="audio/Full_Mix.{audio}"></audio> 全混音</p>
 <p><audio controls preload="none" src="audio/Without_Lead.{audio}"></audio> 去主唱</p></header>
-{controls(root)}
+{controls(store, root, evidence["timing"]["anchors"][0]["seconds"], attack_questions)}
 <table><tr><th>声部</th><th>谱面</th><th>独听</th><th>突出声部练习</th></tr>{rows}</table>
 <h2>需要核对的证据</h2><ul>{warnings}</ul><details><summary>自动检查与 agent 审校记录</summary><pre>{escape(json.dumps(report, ensure_ascii=False, indent=2))}</pre></details>
 <p><a href="form.json">段落、旋律再现与待听证据</a> · <a href="playback.json">实际 MIDI 轨与音色</a> · <a href="manifest.json">文件校验单</a> · <a href="review.json">完整审校记录</a></p></html>'''

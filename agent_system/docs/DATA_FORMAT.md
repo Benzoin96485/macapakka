@@ -4,7 +4,7 @@
 
 All score pitches use sounding MIDI note numbers; the Tenor octave clef is a display convention. There are 480 ticks per quarter note, with a current editing grid of 120 ticks (sixteenth notes). Timing anchors must increase strictly.
 
-`evidence.json` is the fixed analysis input for a run and includes the original audio SHA-256. Human corrections to timing, harmony, or instrument attribution require a new run using `--evidence`; do not overwrite evidence in an existing run.
+`evidence.json` is the fixed analysis input for a run and includes the original audio SHA-256. The default reduction measures its own timing, harmony and instrument attribution. Legacy engines can replay imported evidence through `--evidence`. A new arrangement has its own run directory.
 
 ```json
 {
@@ -119,3 +119,9 @@ The score stores the effective settings by bar number in `phrase_plans`. Re-arra
 - `events.jsonl`: tool inputs, results, and stage events; `budget.json`: API budget accumulated across resumes.
 - `validation.json`: musical structure checks; `exports/revision-N/`: scores, audio, review page, review notes, and manifest.
 - `state.json`: created, analyzing, analyzed, arranging, exporting, then exported_draft_needs_review. Exceptions set failed while preserving earlier artifacts.
+
+## Reduction spec and external melody references
+
+`agent/reduction/spec.json` binds the audio evidence digest to an ordered list of phrases and the fingerprint of each selected performance. `agent/reduction/auditions.json` stores measured onset counts, entries, releases and note excerpts. It uses a separate sounding digest to identify alternatives whose pitches, timings and velocities coincide. The review page reads the cue positions in `auditions/listening.json` after export.
+
+The optional reference passed to `assess` has an `audio_sha256` and a `parts` object keyed by staff name. Each staff supplies `notes` with absolute concert MIDI pitch and onset `time` in original recording seconds, and disjoint `windows` with `start`, `end` and `split` (for example `held_out`). `onset_tolerance_seconds` defaults to 0.095. When supplied, `human_score_sha256` binds the aligned notes to the artist MusicXML. The comparison reports separate one-to-one matches for onset alone and for pitch plus onset.

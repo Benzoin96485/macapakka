@@ -21,6 +21,7 @@ separation = "demucs"
 transcriber = "basic_pitch"
 
 [arrangement]
+engine = "ensemble"
 title = "EYKM - Sonnet 5.5 Agent Arrangement"
 window_bars = 8
 
