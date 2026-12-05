@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from http.client import IncompleteRead
 
 from .config import endpoint_config, provider_values
 
@@ -22,10 +23,17 @@ ERROR_HINTS = {
 }
 
 
-def provider_receipt(store):
+class OutputTruncated(RuntimeError):
+    """The provider exhausted its completion window before returning a usable decision."""
+
+
+def provider_receipt(store, *, stage_prefix=None):
     path = store.path("events.jsonl")
     rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     replies = [r for r in rows if r["event"] in ("llm_response", "llm_incomplete_response")]
+    if stage_prefix is not None:
+        calls = {r["call"] for r in rows if r["event"] == "llm_request" and (r.get("stage") or "").startswith(stage_prefix)}
+        replies = [r for r in replies if r.get("call") in calls]
     costs, tokens = [], []
     for reply in replies:
         count = (reply.get("usage") or {}).get("total_tokens")
@@ -39,7 +47,7 @@ def provider_receipt(store):
             costs.append(cost)
     budget = store.read("budget.json") if store.path("budget.json").is_file() else {}
     return dict(
-        requests=budget.get("calls", len(replies)),
+        requests=len(calls) if stage_prefix is not None else budget.get("calls", len(replies)),
         responses=len(replies),
         reported_tokens=sum(tokens) if tokens else None,
         cost_reports=len(costs),
@@ -92,7 +100,7 @@ class Client:
             headers["X-Prime-Team-ID"] = self.team_id
         return headers
 
-    def complete(self, messages, schemas):
+    def complete(self, messages, schemas, *, stage=None):
         c = self.cfg
         payload = {"model": self.model, "messages": messages,
                    c["max_tokens_field"]: c["max_output_tokens"]}
@@ -114,6 +122,8 @@ class Client:
             # Reserve before the request so a crash/failure does not reset usage.
             budget.update(calls=budget["calls"]+1, tokens=budget["tokens"]+estimate)
             self.store.write("budget.json", budget)
+            if stage is not None:
+                self.store.log("llm_request", call=budget["calls"], stage=stage)
             request = urllib.request.Request(self.url, encoded, headers=self.headers())
             try:
                 with self.opener.open(request, timeout=c["timeout_seconds"]) as response:
@@ -141,7 +151,7 @@ class Client:
                         details = usage_info.get("completion_tokens_details") or {}
                         reasoning = details.get("reasoning_tokens")
                         counts = f" ({reasoning} reasoning tokens reported)" if isinstance(reasoning, int) else ""
-                        raise RuntimeError(f"LLM output truncated at max_output_tokens={c['max_output_tokens']}"
+                        raise OutputTruncated(f"LLM output truncated at max_output_tokens={c['max_output_tokens']}"
                                            f"{counts}; increase the limit or reduce reasoning effort.")
                     raise RuntimeError(f"LLM returned no usable completion (finish_reason={finish}).")
                 message = choices[0]["message"]
@@ -190,9 +200,10 @@ class Client:
                 if delay > c["timeout_seconds"]:
                     raise RuntimeError(f"LLM HTTP {code} for {self.model}. Provider requested retry after {delay:g} seconds.") from None
                 time.sleep(delay)
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
                 budget["estimated"] = True
                 self.store.write("budget.json", budget)
+                self.store.log("llm_network_error", call=budget["calls"], error=type(exc).__name__, attempt=attempt+1)
                 if attempt == c["retries"]:
                     raise RuntimeError(f"LLM network failure: {type(exc).__name__}; run is resumable") from None
                 time.sleep(min(5, 2**attempt))

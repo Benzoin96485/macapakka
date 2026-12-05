@@ -80,7 +80,7 @@ def sequence(rows, directions):
     return result[::-1]
 
 
-def plan_reduction(client, store, evidence, max_seconds, whistle_min_confidence=0.8):
+def plan_reduction(client, store, evidence, max_seconds, whistle_min_confidence=0.8, *, lead_review=None):
     reduction = Reduction(evidence, max_seconds, whistle_min_confidence)
     rows = []
     for i, section in enumerate(reduction.sections):
@@ -143,12 +143,19 @@ def plan_reduction(client, store, evidence, max_seconds, whistle_min_confidence=
                     if p not in ("Lead", "Whistle")
                 }
             shared = row["takes"]["outline"]["parts"]
+            flagged = [
+                [f["bar"], f["kind"], f["written_pitch"], f["candidate_pitch"]]
+                for f in (lead_review or {}).get("findings", [])
+                if f["verdict"] == "likely_error" and f["bar"] is not None
+                and row["bars"][0] <= f["bar"] <= row["bars"][1]
+            ]
             data.append(
                 dict(
                     section=row["section"],
                     options=options,
                     lead_attacks=shared["Lead"]["attacks"],
                     whistle_attacks=shared["Whistle"]["attacks"],
+                    **({"lead_review_flags": flagged} if flagged else {}),
                 )
             )
         answer = (
@@ -163,6 +170,7 @@ def plan_reduction(client, store, evidence, max_seconds, whistle_min_confidence=
                 "and use the recorded bass and drum attacks. Take names describe possibilities; judge the realized notes. "
                 "Each part reports [attacks, sounding seconds, opening notes as offset/duration in sixteenths and MIDI pitch]. "
                 "Rank each supplied option exactly once for every requested phrase and give one short musical reason. "
+                "Lead review flags are [bar, suspected issue, written pitch, alternative pitch]. Avoid needlessly reinforcing disputed solo notes. "
                 "The data are score measurements. Human listening follows export.",
                 dict(form=form, prior_preferences=directions[-2:], phrases=data),
                 dict(directions=array(record(section=INTEGER, order=array(choice(*TAKES)), reason=STRING))),

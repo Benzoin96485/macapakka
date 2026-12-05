@@ -6,6 +6,8 @@ New recordings use the [recording reduction](docs/RECORDING_REDUCTION.md). The g
 
 For an earlier session, `arrangement.engine = "composer"` selects the [authored phrase score](docs/PHRASE_SCORE.md) and `"ensemble"` selects the [ensemble arranger](docs/ENSEMBLE_ARRANGER.md). The `ask-recording` command can probe the recording behind a saved score.
 
+The default arranger runs a lead-transcription review before writing accompaniment. Open **主唱转录自检** on the rehearsal page, or run `python -m vibacappella review-lead runs/new` after local analysis. Source, isolated vocals and the written Lead can be compared on recording time. [主唱自检、操作与检验方法](docs/LEAD_REVIEW.md)
+
 This is a runnable **0.1 engineering release** with an end-to-end offline example and automated tests. Musical decisions from a live LLM require provider-specific verification and human review. Delivery status is `exported_draft_needs_review`; passing structural checks does not establish human listening approval.
 
 Compare source attacks, singing register, tied rhythms and key changes against the recording. Use the same review before arranging to inspect Demucs and BS-RoFormer transcription candidates. [Workflow, commands and listening criteria](docs/SOURCE_REVIEW.md)

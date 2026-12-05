@@ -2,12 +2,13 @@ import io
 import json
 import os
 import unittest
+from http.client import RemoteDisconnected
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from vibacappella.config import load_config
-from vibacappella.llm import Client
+from vibacappella.llm import Client, provider_receipt
 from vibacappella.prime_check import check_prime
 from vibacappella.storage import Store
 
@@ -86,6 +87,24 @@ class PrimeProtocol(unittest.TestCase):
             ("llm_incomplete_response", "length", 0.002),
         )
         self.assertEqual(self.store.read("budget.json")["tokens"], 1500)
+
+    def test_disconnected_review_retries_without_fabricating_a_cost_receipt(self):
+        opener = Mock()
+        opener.open.side_effect = [
+            RemoteDisconnected("closed"),
+            response({
+                "choices": [{"message": {"content": "ready"}}],
+                "usage": {"total_tokens": 8, "cost": 0.001},
+            }),
+        ]
+        with patch("vibacappella.llm.time.sleep"):
+            Client(self.cfg, self.store, opener).complete([], [], stage="reviewlead-L001-L002")
+        bill = provider_receipt(self.store, stage_prefix="reviewlead-")
+        self.assertEqual(
+            (bill["requests"], bill["responses"], bill["cost_reports"], bill["reported_cost_usd"]),
+            (2, 1, 1, 0.001),
+        )
+        self.assertTrue(self.store.read("budget.json")["estimated"])
 
     def test_health_check_proves_local_tool_result_returned_to_the_model(self):
         calls = []

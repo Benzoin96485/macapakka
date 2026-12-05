@@ -136,6 +136,8 @@ def main(argv=None):
     p.add_argument("question")
     p.add_argument("--output",type=Path,help="Separate consultation directory for transcripts and a cost receipt")
     p.add_argument("--config",help="Prime settings and optional local probe backends")
+    p = sub.add_parser("review-lead", help="Audit a transcribed lead against the recording and print its local listening report path")
+    p.add_argument("run_dir", type=Path)
     p = sub.add_parser("review-audio", help="Transcribe aligned separation views and build a local listening comparison")
     p.add_argument("run_dir")
     p.add_argument("recording", type=Path)
@@ -270,6 +272,11 @@ def main(argv=None):
             store=Store(args.run_dir)
             print(json.dumps(inspect_sonority(store.read("score.json"),store.read("evidence.json"),
                              args.start,args.end,args.offset),indent=2,ensure_ascii=False))
+        elif args.command == "review-lead":
+            from .lead_review_report import review_saved_run
+            if not args.run_dir.is_dir():
+                raise ValueError("Choose an existing analyzed run")
+            print(review_saved_run(Store(args.run_dir)))
         elif args.command == "ask-recording":
             from .recording_tools import ask_recording
             path=ask_recording(Store(args.run_dir),args.question,args.output,args.config)

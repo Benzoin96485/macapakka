@@ -3,12 +3,15 @@
 import json
 
 from .agent import check_args, schema
+from .llm import Client
 from .recording_tools import GUIDANCE
 from .storage import digest
 
 
 def summary(name, args, result):
-    if name == "check_note_pitch":
+    if name == "inspect_lead_cases":
+        detail = {"case_ids": result["case_ids"], "measurement_digest": digest(result["cases"])}
+    elif name == "check_note_pitch":
         detail = [
             {
                 "id": n["id"],
@@ -46,14 +49,15 @@ def summary(name, args, result):
     return {"tool": name, "arguments": args, "observed": detail}
 
 
-def request(client, store, label, instruction, data, fields, verify, probes=None):
+def request(client, store, label, instruction, data, fields, verify, probes=None, *, verify_observations=None):
     final = schema(label.split("-")[0], "Submit the completed musical decision.", fields, list(fields))
     submit = final["function"]["name"]
     offered = probes.schemas() if probes else []
     allowance = client.cfg.get("max_probes_per_stage", 8) if offered else 0
+    allowance = min(allowance, getattr(probes, "max_probes", allowance))
     turn_limit = client.cfg.get("max_turns_per_window", 12)
     messages = [
-        {"role": "system", "content": instruction + ("\n" + GUIDANCE if allowance else "")},
+        {"role": "system", "content": instruction + ("\n" + getattr(probes, "guidance", GUIDANCE) if allowance else "")},
         {
             "role": "user",
             "content": json.dumps(
@@ -89,6 +93,8 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
         cached = store.read(dest)
         if cached.get("signature") == signature:
             try:
+                if verify_observations:
+                    verify_observations(cached["answer"], cached["observations"])
                 verify(cached["answer"])
             except (ValueError, TypeError, KeyError, IndexError) as exc:
                 invalidated = True
@@ -125,7 +131,7 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
                         "content": f"Submit {submit} now using the evidence already available.",
                     }
                 )
-            response = client.complete(msgs, available)
+            response = client.complete(msgs, available, stage=label) if isinstance(client, Client) else client.complete(msgs, available)
             msgs.append(response)
             state["turns"] += 1
             state["pending"] = response.get("tool_calls", [])
@@ -159,6 +165,8 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
                         if isinstance(args.get(key), str) and prop.get("type") in ("array", "object"):
                             args[key] = json.loads(args[key])
                     check_args(args, final["function"]["parameters"])
+                    if verify_observations:
+                        verify_observations(args, state["observations"])
                     verify(args)
                     receipt = store.redact(
                         {

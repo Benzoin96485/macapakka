@@ -11,7 +11,7 @@ RATE = 22050
 HOP = 441
 
 
-def pitch_track(pcm, sr, origin, bass=False):
+def pitch_track(pcm, sr, origin, bass=False, *, min_probability=.70, return_probability=False):
     import librosa
     import numpy as np
     from scipy.signal import resample_poly
@@ -31,10 +31,11 @@ def pitch_track(pcm, sr, origin, bass=False):
     valid = (
         voiced
         & np.isfinite(hz)
-        & (probability >= 0.70)
+        & (probability >= min_probability)
         & (rms > max(0.003, np.quantile(rms, 0.9) * 0.05))
     )
-    return origin + np.arange(len(hz)) * HOP / RATE, librosa.hz_to_midi(hz), valid
+    track = (origin + np.arange(len(hz)) * HOP / RATE, librosa.hz_to_midi(hz), valid)
+    return (*track, probability) if return_probability else track
 
 
 def measure_note(times, pitches, good, note):

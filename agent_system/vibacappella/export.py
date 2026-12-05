@@ -405,6 +405,7 @@ def export_bundle(store, cfg):
     if report.get("score_digest") != digest(score) or report.get("scope") != [1, len(score["bars"])]:
         raise ValueError("Validation is stale or covers only part of the score; validate this exact score before exporting")
     generation = None
+    lead_review = None
     evidence = store.read("evidence.json")
     if evidence.get("performance_sections"):
         generation = store.read("generation.json") if store.path("generation.json").is_file() else {}
@@ -418,6 +419,9 @@ def export_bundle(store, cfg):
             replay["listening_mix"] = score["listening_mix"]
         if digest(replay) != generation["score_digest"]:
             raise ValueError("The saved score could not be reproduced from its recording and section plan. Regenerate before exporting.")
+        if "lead_review_digest" in generation:
+            from .lead_review_report import frozen_review
+            lead_review = frozen_review(store, generation, evidence, score)
         store.log("recording_replay", passed=True, score_digest=generation["score_digest"])
     name = f"exports/revision-{score['revision']:05d}"
     base_name, attempt = name, 1
@@ -450,7 +454,7 @@ def export_bundle(store, cfg):
     command([cfg["render"]["python"], "-m", "vibacappella.render", str(store.root), name],
             store.path("logs/render.log"), cfg["render"]["timeout_seconds"], worker_env(), [cfg["llm"]["api_key_env"]])
     from .report import create_report
-    create_report(store, root)
+    create_report(store, root, lead_review=lead_review)
     files = {str(p.relative_to(root)): sha256(p) for p in sorted(root.rglob("*")) if p.is_file() and p.name != "manifest.json"}
     write_json(root/"manifest.json", {"files": files, "score_revision": score["revision"],
                "input_sha256": score["source_sha256"], "status": "exported_draft_needs_review"})

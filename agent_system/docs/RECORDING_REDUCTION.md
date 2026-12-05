@@ -2,6 +2,8 @@
 
 The two-recording evaluation covers held-out attacks, the onset rule rejected in the first experiment, vocal workload and provider cost. [两首原录音的结果与试听](REBUILD_EVALUATION.md)
 
+New full runs audit the written lead against the waveforms before ranking accompaniments. The same source-only review can be run on an analyzed recording with `review-lead`. [主唱自检与复听](LEAD_REVIEW.md)
+
 ## What broke in the previous design
 
 The composer could spend an entire session scoring around a transcription error. It could inspect pitch and attack disagreements, but the protected foreground was compiled from the originally quantized notes. In the saved Astra run of *Everytime You Kissed Me*, form planning and every writing window submitted without a recording probe. All eight optional probes happened during development. The attack decoder already recorded when an onset detector and the acoustic envelope agreed on another time. The old score writer ignored this measurement. [Attack measurements](../vibacappella/foreground.py) · [Previous score writer](../vibacappella/phrase_score.py)

@@ -348,8 +348,12 @@ def run_recording_arranger(client, store, cfg, e):
     reduction = e.get("composition_format") == "recording-reduction/1"
     if reduction:
         from .conductor import plan_reduction
+        from .lead_review import audit_lead
+        review = audit_lead(store, store, cfg, e, client)
+        tool_usage["lead_review_digest"] = digest(review)
+        tool_usage["lead_review_usage"] = store.read("agent/lead-review/usage.json")
         plan = plan_reduction(client, store, e, cfg["arrangement"]["max_phrase_seconds"],
-                              cfg["arrangement"]["whistle_min_confidence"])
+                              cfg["arrangement"]["whistle_min_confidence"], lead_review=review)
         tool_usage["auditions_digest"] = digest(store.read("agent/reduction/auditions.json"))
         tool_usage["input_lineage"] = {
             "separation": cfg["analysis"]["separation"],
@@ -388,7 +392,7 @@ def run_recording_arranger(client, store, cfg, e):
         for name in (
             "recording_arranger",
             "ensemble_score",
-            *(("reduction", "conductor", "tool_dialogue") if reduction else
+            *(("reduction", "conductor", "tool_dialogue", "lead_review", "lead_audio", "probe_worker") if reduction else
               ("composition", "phrase_score", "rehearsal_clock", "recording_tools", "probe_worker", "tool_dialogue") if isinstance(plan,dict) else ()),
             "agent",
             "arrange",

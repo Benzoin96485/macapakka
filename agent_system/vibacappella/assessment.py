@@ -30,6 +30,9 @@ def frozen_run(folder):
         or generation["audio_sha256"] != evidence["audio_sha256"]
     ):
         raise ValueError(f"Score, evidence and whole-score validation must match in {folder}")
+    if "lead_review_digest" in generation:
+        from .lead_review_report import frozen_review
+        frozen_review(store, generation, evidence, score)
     return store, score, evidence, generation, validation
 
 
@@ -134,7 +137,7 @@ def describe(run):
         for p in ("Soprano", "Alto", "Tenor", "Bass")
         for n in sound_events(score, p)
     )
-    return dict(
+    info = dict(
         score_digest=generation["score_digest"],
         evidence_digest=generation["evidence_digest"],
         model=generation["model"],
@@ -158,6 +161,16 @@ def describe(run):
         theme_attacks=themes.get("theme_attacks"),
         scored_theme_attacks=themes.get("theme_attacks_kept"),
     )
+    if "lead_review_digest" in generation:
+        from .lead_review import REPORT
+        review = store.read(REPORT)
+        info["lead_review"] = dict(
+            status=review["status"],
+            coverage=review["coverage"],
+            verdicts=dict(Counter(row["verdict"] for row in review["findings"])),
+            provider=generation["lead_review_usage"],
+        )
+    return info
 
 
 def assess(previous_dir, candidate_dir, aligned_reference=None, artist_score=None, solo=None):
@@ -181,6 +194,13 @@ def assess(previous_dir, candidate_dir, aligned_reference=None, artist_score=Non
         result["melody"] = {k: v for k, v in match.items() if k != "part_selection"}
         result["melody"]["reference_file_sha256"] = sha256(aligned_reference)
         result["melody"]["source"] = ref.get("provenance", ref.get("source"))
+        if "lead_review_digest" in candidate[3] and "Lead" in ref["parts"]:
+            from .lead_review_evaluation import review_accuracy
+            from .lead_review_report import frozen_review
+            review = frozen_review(candidate[0], candidate[3], candidate[2], candidate[1])
+            if review["status"] != "unavailable":
+                result["lead_review"] = review_accuracy(candidate[1], review, ref["parts"]["Lead"],
+                                                       ref.get("onset_tolerance_seconds", .095))
     if solo and not artist_score:
         raise ValueError("An artist part needs an artist score")
     if artist_score:

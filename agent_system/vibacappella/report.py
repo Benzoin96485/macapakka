@@ -9,7 +9,7 @@ from .form import form_for_run
 from .acoustic_attacks import observations_for
 
 
-def create_report(store, root):
+def create_report(store, root, *, lead_review=None):
     from .rehearsal_auditions import controls
     score, evidence, validation = store.read("score.json"), store.read("evidence.json"), store.read("validation.json")
     render = json.loads((root/"audio_render.json").read_text())
@@ -38,6 +38,13 @@ def create_report(store, root):
               "audio_backend": render["backend"], "input_sha256": score["source_sha256"]}
     if attack_questions:
         report["recording_attack_questions"] = attack_questions
+    audit_link = ""
+    if lead_review is not None:
+        from .lead_review_report import summary, write_page
+        piano = root/"audio"/("Lead.mp3" if (root/"audio/Lead.mp3").is_file() else "Lead.wav")
+        write_page(store, root, lead_review, evidence, store.read("config.json"), piano, score)
+        report["lead_transcription_review"] = "lead-review.json"
+        audit_link = '<section><h2><a href="lead-review.html">主唱转录自检</a></h2><p>' + summary(lead_review) + '</p></section>'
     write_json(root/"review.json", report)
     audio = "mp3" if (root/"audio/Full_Mix.mp3").exists() else "wav"
     rows = "".join(f'<tr><td>{p}</td><td><a href="scores/{p}.pdf">PDF</a> · <a href="scores/{p}.musicxml">MusicXML</a></td>'
@@ -52,6 +59,7 @@ def create_report(store, root):
 <a href="scores/Full_Score.pdf">总谱 PDF</a> · <a href="scores/Full_Score.musicxml">可编辑总谱</a> · <a href="midi/Full_Score.mid">MIDI</a> · <a href="score.json">事件数据</a>
 <p><audio controls preload="none" src="audio/Full_Mix.{audio}"></audio> 全混音</p>
 <p><audio controls preload="none" src="audio/Without_Lead.{audio}"></audio> 去主唱</p></header>
+{audit_link}
 {controls(store, root, evidence["timing"]["anchors"][0]["seconds"], attack_questions)}
 <table><tr><th>声部</th><th>谱面</th><th>独听</th><th>突出声部练习</th></tr>{rows}</table>
 <h2>需要核对的证据</h2><ul>{warnings}</ul><details><summary>自动检查与 agent 审校记录</summary><pre>{escape(json.dumps(report, ensure_ascii=False, indent=2))}</pre></details>
