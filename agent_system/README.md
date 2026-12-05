@@ -2,7 +2,15 @@
 
 Generate **Lead + SATB + VP + Whistle** full scores, individual parts, and rehearsal tracks from recordings using local music-analysis tools and an API LLM. The reusable source is independent of EYKM's form, key, and 3/4 meter; historical fixed chord tables are not used as a general arranger.
 
+New recordings use the [phrase-score composer](docs/PHRASE_SCORE.md). The model writes recurring motifs, voice entries, answers, bass and beatbox parts, then compares two compiled takes. A separate rehearsal clock lets the opening and ending breathe. Pitched voices use acoustic grand piano throughout. The earlier [ensemble arranger](docs/ENSEMBLE_ARRANGER.md) is available through `arrangement.engine = "ensemble"`.
+
+The composer can check a pitch on two vocal stems, rerun transcription on a short passage or inspect the notes sounding together in a draft. The `ask-recording` command makes the same tools available for questions about a saved arrangement. [Recording tools and usage](docs/PHRASE_SCORE.md#optional-recording-and-score-tools)
+
 This is a runnable **0.1 engineering release** with an end-to-end offline example and automated tests. Musical decisions from a live LLM require provider-specific verification and human review. Delivery status is `exported_draft_needs_review`; passing structural checks does not establish human listening approval.
+
+Compare source attacks, singing register, tied rhythms and key changes against the recording. Use the same review before arranging to inspect Demucs and BS-RoFormer transcription candidates. [Workflow, commands and listening criteria](docs/SOURCE_REVIEW.md)
+
+Plan across section boundaries, set listening questions before arranging, and audition a single upper voice against the same ensemble. `form` builds the phrase map, `probe-attacks` measures independent mixture transients, and `audition-line` exports synchronized comparisons with editable score excerpts. [Research on five music workflows, the EYKM comparison and command examples](docs/MUSIC_SKILLS_RESEARCH.md)
 
 ## Lessons from v1-v3
 
@@ -10,7 +18,7 @@ This is a runnable **0.1 engineering release** with an end-to-end offline exampl
 |---|---|
 | Fixed chord templates changed the original harmony | Preserve half-bar candidates, extensions, suspensions, and inversions. Reference harmony can be locked; check defining tones and bass in the sounding parts. |
 | Piano themes became Whistle material | Whistle notes must cite flute evidence meeting the confidence threshold. Piano and `other` are not automatically flute. |
-| Piano became repetitive block chords or arpeggios | Assign S/A/T from source onsets, pitch classes, and gaps. The LLM selects section textures and can revise individual events. |
+| Piano gestures were split among singers, creating dense repeated attacks | Give the instrumental phrase to one S/A/T singer. The other singers can sustain a voicing, enter from backing-vocal evidence, or rest. Preserve a rhythmic motif's separate attacks when requested. |
 | Backing vocals disappeared | Track `vocal_backing` separately from `harmonic_support`, warn about omissions, and distinguish candidates from confirmed original singing. |
 | VP was absent or copied simultaneous drum hits | Use drum-onset evidence and section strategies, with one articulation per grid position and release/breathing gaps. |
 | Notation and audio diverged | Export from one event score, compare eight MusicXML/MIDI pairs, and record the actual audio engine, library hash, and duration. |
@@ -20,23 +28,32 @@ Historical source is archived under [`../legacy/`](../legacy/README.md). Earlier
 
 ## Workflow
 
+For a new recording, `run` estimates the bar grid and its pickup, the local tempo, accompaniment harmony, exposed instrumental phrases, vocal layers and recurring drum accents. The arranging model receives section summaries and chooses singers, accompaniment roles, bass movement and percussion activity. The shared generator starts with seven empty staves. It keeps the source and timing of each inferred melodic attack and voices the accompaniment against that melody. The full mix, MusicXML and MIDI share the resulting score. `generation.json` records the source, model, section plan, code fingerprints and score digest. Older saved evidence and review sessions retain their existing tool-based workflow.
+
+Install the `beats` extra in the analysis environment to use the beat and downbeat model. `analysis.beat_model` defaults to `auto`. A named checkpoint such as `final0` requests that model explicitly. The librosa fallback also estimates an anacrusis and follows local beat spacing. For sustained wordless singing, the optional `word-activity` extra and `analysis.word_activity_model` enable local recognition on the vocal stem. The arrangement uses temporal evidence for words and vowels to decide who carries a phrase. Lyrics require a separate verified source. [Beat This!](https://github.com/CPJKU/beat_this) · [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+
 ```mermaid
 flowchart TD
     A["Recording and local analysis"] --> B["Timed evidence with provenance"]
-    B --> C["Arrangement agent: windowed tool calls"]
-    C --> D["Review agent: checks and revisions"]
-    D --> E["Validation, scores, and rehearsal audio"]
-    D -->|Revise events| C
+    B --> C["Arrangement agent chooses roles by section"]
+    B --> D["Realize seven staves from an empty score"]
+    C --> D
+    D --> E["Validate source, notation and exact score replay"]
+    E --> F["Full score, parts and rehearsal audio"]
 ```
 
 1. **Prepare:** snapshot and hash the input; normalize to WAV through FFmpeg; run six-stem Demucs or supply stems with matching start times and durations.
 2. **Analyze:** collect Basic Pitch candidates, optional GAME lead transcription, timing/tempo mappings, half-bar harmony candidates, and band-based drum onsets. Preserve uncertainty.
-3. **Arrange:** process at most eight bars per window through `inspect_bars`, `choose_harmony`, `assign_vocal_roles`, `arrange_bars`, `replace_events`, `validate`, and `finish`. Lead/backing/harmonic interpretations are stored as an overlay without rewriting original candidates.
-4. **Review:** use the same API model in a fresh review context to inspect evidence and revise events. These are two logical roles, not two Python processes masquerading as LLMs; multiple API keys are unnecessary.
+3. **Arrange.** For a new recording, the model chooses a cast and texture for each detected section. The generator realizes the seven staves from the analysis and this plan. In the older window-based mode for saved evidence, the model can use the bar-level arrangement tools.
+4. **Review.** Validate the full score against its recording evidence and replay it from the saved section plan. Compare a frozen draft with an artist's score or an earlier version for evaluation. A correction to a release goes through the shared generator and a new export. The older window-based mode also supports a separate model review.
 5. **Export:** MusicXML, MIDI, and PDF for the full score and seven parts; full mix, seven isolated tracks, seven part-emphasized practice mixes, no-lead accompaniment, and local `review.html`.
-6. **Check:** notation/audio consistency, defining chord tones, inversions, ranges, provenance, ties, monophonic overlap, voice crossing, and breathing. Record unresolved warnings.
+6. **Check:** notation/audio consistency, defining chord tones, inversions, ranges, provenance, ties, monophonic overlap, voice crossing, and breathing. The arranger and reviewer also see per-bar attack rates, short runs, quick repeats and leaps, and beats where several backing singers move together.
 
 Harmony checks establish whether defining tones occur within a segment; they do not prove every instantaneous voicing or chord interpretation is correct. Range, duration, and provenance errors block successful delivery. Crossings, long phrases, and some unused candidates remain reviewable warnings.
+
+When an independent instrumental mix is available, set `analysis.accompaniment_stem` to its WAV file or include `accompaniment.wav` with the provided stems. Harmony estimation uses it alongside the instrument stems to recover chord tones separation can suppress. The original mix provides an alternative view with reduced influence during sung passages.
+
+At a transition out of a held vocal phrase, matching attacks in the piano stem and accompaniment can establish an instrumental pickup before the section boundary. The singer carrying the incoming motif can enter while the lead holds the last syllable. A motif wider than a single singer's comfortable range can pass to another upper voice while preserving its intervals.
 
 ## Installation
 
@@ -57,7 +74,7 @@ Commands can also run directly from this directory without package installation:
 
 ## Prime Inference (default)
 
-The integration follows the [Prime documentation](https://docs.primeintellect.ai/inference/overview), using the OpenAI-compatible endpoint `https://api.pinference.ai/api/v1/chat/completions`. The example model is `z-ai/glm-5.3`. Set `PRIME_MODEL` to an exact catalog model ID; capabilities and parameter limits depend on the model. Live Prime calls have not yet been verified with a real key.
+The default endpoint is `https://api.pinference.ai/api/v1/chat/completions`. The default and example model is `z-ai/glm-5.4` with low reasoning effort. A frontier-model experiment can use a per-run `PRIME_MODEL` override. Use an exact ID from the current shared model catalog when setting `PRIME_MODEL`. [Prime Inference guide](https://docs.primeintellect.ai/inference/overview)
 
 Set the key in `agent_system/secrets/prime.env`. Edit an existing file rather than overwriting it:
 
@@ -75,10 +92,16 @@ From the `agent_system` directory:
 
 ```sh
 python3 -m vibacappella doctor --config examples/local-macos.toml
+python3 -m vibacappella check-prime --config examples/prime.toml
+python3 -m vibacappella check-prime --run-dir runs/eykm-skill-workshop --catalog-only
 python3 -m vibacappella run path/to/song.wav --config examples/local-macos.toml --run-dir runs/prime-01
 ```
 
 `examples/local-macos.toml` uses Prime. The portable provider example is `examples/prime.toml`. Existing runs retain their saved configuration; migrate through `resume --config` with compatible analysis and arrangement settings. Parley-specific examples remain available.
+
+`check-prime` first reads the effective model ID using the run's own credential settings. With `--catalog-only` it lists availability without making an inference request. A normal check calls a local tool and asks the model to return its unique receipt in a second call. The report includes completed steps, usage and any provider error codes. To override a historical Flash model for one resume, prefix the command with `PRIME_MODEL=z-ai/glm-5.4`. Model choice, key and endpoint are resolved again on each process start.
+
+On 2026-12-02, the saved workshop model `z-ai/glm-5.3-flash` returned HTTP 404 with `model_not_found`. Direct requests for the listed `z-ai/glm-5.3` both completed a two-turn score review and intermittently returned HTTP 503 with `upstream_error`. The transport honors `Retry-After` within the configured retry budget. An HTTP-successful `finish_reason=length` reports the output limit and available reasoning-token count separately. GLM-5.3 defaults to maximum reasoning effort. For short tool tasks, `llm.reasoning_effort = "low"` is available. [GLM-5.3 model settings](https://docs.primeintellect.ai/inference/models/glm-5-3)
 
 ## Parley and transport configuration
 
@@ -148,11 +171,53 @@ python3 -m vibacappella demo --config examples/local-macos.toml --run-dir runs/m
 
 Generate the review page, PDFs, and mixes locally with the demo command. Run results are excluded from the source repository. See [validation scope](docs/VALIDATION.md).
 
+### EYKM phrase comparison
+
+With the saved reviewed Sonnet run available locally, run `python3 tools/eykm_phrase_pilot.py` from this directory. Open `../outputs/EYKM_Phrase_Pilot/index.html` to switch between the original recording excerpt, the reviewed arrangement and the new phrase realization at bars 89–96. Each arrangement includes isolated SATB tracks. The comparison uses the same lead, whistle, VP, harmony and timing. The pilot supplies the phrase choices locally. Use `--output` to generate another copy.
+
+To compare that saved pilot with the revised arrangement, run `python3 tools/eykm_phrase_pilot.py --previous-pilot ../outputs/EYKM_Phrase_Pilot`. Open `../outputs/EYKM_Phrase_Pilot_v2/index.html` for synchronized full-mix, SATB, lead and VP comparisons. The second pilot uses the solo staff in `../EYKM_human.musicxml` to align the lyrics and melody. Source measures 90–97 match arrangement measures 89–96. The existing pilot supplies the exact comparison score. Both takes use the same recording, locked chords and tempo map.
+
+The complete 198-bar version is in `../outputs/EYKM_Full_Phrase_Arrangement/index.html`. Its 13 section casts are saved in `runs/eykm-prime-full-phrases-01/section_plan.json`. With the original recording, transcriptions, solo MusicXML and stem caches available, `python3 tools/eykm_full_phrases.py arrange` rebuilds the score locally from those casts. `python3 tools/eykm_full_phrases.py export --output PATH` engraves a new rehearsal folder. The separate `plan` stage calls the configured Prime connection only when a plan is missing. This recording used `PRIME_MODEL=z-ai/glm-5.3-flash`. The accompaniment draws on the piano, bass, drums and layered vocal transcriptions. The human score supplies the solo line.
+
+### Listening to an inner-voice edit
+
+The next full arrangement is in `../outputs/EYKM_Phrase_Arrangement_v2/index.html`. Select bar 166 and switch between either complete mix or the two four-part backing mixes. The standalone comparison plays bars 166–177 at the same gain, previous version first. The score retains the original section casts from Prime. The new inner lines were written locally as editorial notes. Two new bass pickups each combine several adjacent detections of the same pitch into a single attack.
+
+From this directory, these commands inspect a clip and rebuild this revision using its local parent run.
+
+```bash
+python3 -m vibacappella texture ../outputs/EYKM_Phrase_Arrangement_v2/score.json --start 166 --end 169
+python3 tools/eykm_inner_lines.py arrange
+python3 tools/eykm_inner_lines.py export --output /path/to/new/rehearsal-folder
+```
+
+`inspect_texture` also runs inside the arranging agent. It returns notated positions, concert pitches, the singers involved and real-time durations for sparse passages and overlapping pitches. It treats tied fragments as a single attack. Each of the four time totals corresponds to zero, one, two or three active S/A/T parts. The octave totals distinguish doublings involving the bass and doublings among the other pitched parts. Each total counts simultaneous pairs once. `add_inner_line` lets the agent place an editorial line in an existing rest, carry a vowel over a barline and read back the revised clip. It considers the whole interval, including chord changes and foreground entries. The existing `replace_events` tool supports intentional doublings and freer counterpoint.
+
+The clip operations follow the read/edit/audition pattern in Ableton MCP, which exposes clip-note readback, edits and playback. The local score tools use the project's MusicXML, MIDI and sample renderer. [Ableton MCP source](https://github.com/ahujasid/ableton-mcp/blob/9dddc7bd5b95412510fdeb745949e3bf23f3fd8a/MCP_Server/server.py)
+
+For a separate open-source DAW, Ardour 9.5 introduced an optional experimental MCP control surface. Its piano roll can display notes from another track for comparison. [Ardour release notes](https://ardour.org/news/9.5.html)
+
 ## Musical limitations
 
-- Demucs `other` is not an isolated flute stem. Whistle rests and an explicit warning are used without reliable flute evidence. Supply `flute.wav` or corrected evidence with credible attribution in a new run. There is no automatic flute classifier.
+- A supplied `flute.wav` identifies the solo directly. Set `analysis.instrument_model_dir` to a local AudioSet AST ONNX directory (model, `config.json`, `preprocessor_config.json`) to discover flute in vocal gaps with Demucs. The decoder follows its pitch across the original, guitar and other stems. Without instrument evidence the whistle rests.
+- Each new analysis estimates the sung targets and their attacks from the vocal stem, raw note candidates, local harmony and recurring phrases. A second aligned separation can be supplied through `analysis.alternate_vocal_stem`. The decoder uses the recording clock for notation, including supported sixteenths, and records the independently observed attack time. `inspect_fidelity` exposes competing pitches, ambiguous attacks and disagreements with the grid.
+- Evaluate a change on frozen score output with held-out phrases and independent material. Report matched, missed and extra attacks against an identified reference. Recording-specific tempo maps remain explicit inputs.
+
+Use `vibacappella compare-melody previous/score.json candidate/score.json reference.json comparison.json`
+in the audio environment. The reference is a separate document with the recording's `audio_sha256`
+and a `parts` object. Each part contains `notes` with `time` in recording seconds and `pitch` in
+written concert MIDI, plus `windows` with `start`, `end` and a `split` label. The report matches
+each attack at most once and records both score digests. Set `onset_tolerance_seconds` on the
+reference to change the default 95 ms tolerance.
+
+For a benchmark with a `held_out` split, the report selects a candidate part when at least one
+error count falls and none rise. It checks missed attacks, unmatched written attacks, and
+pitch errors of at least four semitones at matched onsets. A reference can specify another
+split name with `selection_split`. This comparison runs after inference.
 - GAME has a separate adapter. Default Basic Pitch lead/backing separation produces candidates; polyphonic leakage, harmonics, and vibrato can cause errors. Genuine polyphonic backing transcription needs review.
-- Automatic meter estimation uses simple 3/4 and 4/4 accent hypotheses. Configure meters such as 6/8 explicitly or supply timing anchors for changing meter, pickups, and rubato. Beat estimates are not final conducting decisions.
+- The automatic clock infers the prevailing meter from downbeat spacing. Specify a compound meter when its notated denominator matters. Local rubato, rests under fermatas and meter changes remain sources of uncertainty.
+- For a reviewed rubato performance, set `analysis.timing_file` to the recording-bound JSON map with `audio_sha256`, `timing.anchors` and `bars`. Anchors can fall inside a beat. A short first measure represents a pickup, and the last anchor marks the musical release.
+- The historical EYKM recording-aligned experiment used the first GLM-5.4 run and recording-specific timing and notes. Its listening copies are under `../outputs/EYKM_Prime_GLM54_Retracked/`. For new releases use the ordinary `run` command on the original audio and reserve previous scores for evaluation.
 - Editing uses a sixteenth-note grid. Triplets, subtle swing, complex slurs, and full lyric ASR/forced alignment are not implemented. Supplied syllables are retained; missing original lyrics are not fabricated.
 - Distributing piano texture among three singers requires selection. Tools provide an editable draft; melodic contour, breathing, timbre, and section development need rehearsal checks.
 - `proof` is a project PDF renderer supporting basic notes, rests, accidentals, ties, and syllables. Refine exported MusicXML in MuseScore for formal engraving. `samples` renders local recorded samples rather than exporting through the MuseScore engine.
@@ -164,7 +229,8 @@ Generate the review page, PDFs, and mixes locally with the demo command. Run res
 | `cli.py`, `storage.py`, `config.py` | Commands, state, locks, checkpoints, configuration, and controlled subprocesses |
 | `analysis.py`, `audio_worker.py`, `game.py` | Separation, transcription, timing, harmony, and rhythm evidence |
 | `llm.py`, `agent.py` | API transport, budgets, tool schemas, arrangement and review loops |
-| `music.py`, `arrange.py`, `validate.py` | Event model, voice assignment, and musical constraints |
+| `music.py`, `arrange.py`, `phrasing.py` | Event model, phrase roles, instrumental contour selection, and vocal voicing |
+| `validate.py`, `workload.py` | Musical constraints and rehearsal diagnostics measured at the source tempo |
 | `export.py`, `render.py`, `samples.py`, `proof.py` | MusicXML/MIDI/PDF, sampled and external audio engines, event comparisons |
 | `report.py`, `demo.py`, `tests/` | Listening review page, explicit offline example, regression tests |
 

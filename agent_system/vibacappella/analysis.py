@@ -6,6 +6,28 @@ from .music import check_evidence
 from .storage import command, sha256, worker_env
 
 
+STEM_NAMES = ("lead", "vocals", "flute", "bass", "backing", "piano", "guitar", "drums", "other", "accompaniment")
+
+
+def recording_paths(store, analysis, require_stems=False):
+    """Locate the aligned files used by ingestion and optional local probes."""
+    mode = analysis.get("separation")
+    if mode == "provided":
+        files = Path(analysis["stems_dir"]).expanduser().glob("*.wav") if analysis.get("stems_dir") else ()
+        paths = {p.stem: p.resolve() for p in files if p.stem in STEM_NAMES}
+    elif mode == "demucs":
+        folder = store.path("work/separated") / analysis["demucs_model"] / "input"
+        paths = {p.stem: p for p in folder.glob("*.wav")}
+    else:
+        paths = {"mix": store.path("work/input.wav")}
+    if require_stems and not paths:
+        raise ValueError("No recognized .wav stems found in the selected stem directory")
+    for name, key in (("vocals_alt", "alternate_vocal_stem"), ("accompaniment", "accompaniment_stem")):
+        if analysis.get(key):
+            paths[name] = Path(analysis[key]).expanduser().resolve()
+    return paths
+
+
 def prepare(store, cfg, evidence_file=None):
     state = store.read("state.json")
     original = store.path(state["input"])

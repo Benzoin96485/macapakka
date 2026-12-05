@@ -66,7 +66,12 @@ def transcribe_game(wav, model_dir, language="en"):
         raise ValueError("game_model_dir must contain the GAME ONNX models and config.json")
     cfg = json.loads((md / "config.json").read_text())
     SR, STEP = cfg["samplerate"], cfg["timestep"]
-    sess = {n: ort.InferenceSession(str(md / (n + ".onnx")), providers=["CPUExecutionProvider"])
+    # The boundary diffusion graph contains RandomUniformLike. Set the seed before
+    # constructing each analysis's sessions so the same take has repeatable onsets.
+    ort.set_seed(17)
+    options = ort.SessionOptions()
+    options.use_deterministic_compute = True
+    sess = {n: ort.InferenceSession(str(md / (n + ".onnx")), sess_options=options, providers=["CPUExecutionProvider"])
             for n in ("encoder", "dur2bd", "segmenter", "bd2dur", "estimator")}
     TS, SEG_THR, RADIUS, EST_THR = [i / 8 for i in range(8)], .2, 2, .2
     LANG = cfg["languages"][language]

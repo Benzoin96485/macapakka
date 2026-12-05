@@ -9,7 +9,7 @@ cd agent_system
 python3 -m unittest discover -s tests -v
 ```
 
-The current suite has 29 tests. The initial validation used 25 tests, and the later Sonnet run used 28. Coverage includes:
+The initial validation used 25 tests, the later Sonnet run used 28, and the initial GitHub export used 29. The suite also exercises phrase arrangement and vocal workload. Coverage includes:
 
 - Complete arrangement and review tool loops, including integration with the HTTP request adapter.
 - Checkpoint recovery without duplicate notes and without recalling the model for completed windows.
@@ -21,6 +21,8 @@ The current suite has 29 tests. The initial validation used 25 tests, and the la
 - Path boundaries, single-writer run locks, and rejection of incomplete scores as completed work.
 - Export validation covering the whole song and matching the exact score digest, preventing stale checks from approving modified scores.
 - Prime file credentials, environment precedence, optional team billing, usage requests, missing-key handling, and two simulated tool-call turns.
+- Persistent phrase roles, responses in lead rests, intentional releases, retained source IDs on holds, articulation across barlines, locked colours during backing-vocal selection, and workload at different tempi.
+- Exact unisons involving lead and whistle, independent octave doublings, and the union of simultaneous overlaps. The suite also checks sparse drum accents in simple and compound meter, provisional vocal overtones, short gaps in detected notes, and register on re-entry after a rest.
 
 HTTP tests use in-memory response doubles. They verify request construction and response parsing rather than connectivity to Prime or Parley. A clean export of the staged source passed all 29 tests without local data or secrets before the initial GitHub upload.
 
@@ -52,9 +54,22 @@ The local `runs/demo-final` used eight seconds of original synthetic test audio,
 - Passing WAV/MP3 duration checks and MusicXML/MIDI event checks.
 - Full-score PDF rendered to images for inspection of seven staves, notes, rests, accidentals, ties, VP syllables, chords, and meters. This validates a proof score, not publication engraving quality.
 
+## Live Prime checks and the EYKM chorus on 2026-12-02
+
+The live catalog listed `z-ai/glm-5.3`. With the same configured key, the saved workshop model `z-ai/glm-5.3-flash` returned `404 model_not_found`. The listed model successfully called `inspect_sonority` on bars 77–85. After receiving its symbolic findings, it called `set_section_direction` on a review copy and identified the specific clash in bar 80. These two successful requests used 2,315 tokens in total. Separate requests returned `503 upstream_error` with `Retry-After: 2`. An output-limit probe also completed with `finish_reason=length` and used 1,175 reasoning tokens out of 1,200 completion tokens.
+
+As a same-provider comparison, the listed `z-ai/glm-5.4` also completed both musical tool calls at low effort with a 3,000-token output limit. Both reviews used the same messages and submitted score observations. The project defaults to GLM-5.3 and accepts an explicit `PRIME_MODEL` override. The redacted local request records are in `../outputs/EYKM_Chorus_Voicing/prime-diagnostics.json`.
+
+The locally voiced revision in `../outputs/EYKM_Chorus_Voicing` starts from the pulse half of the earlier audition. The A/B and standalone MP3 share a clock, sample bank and gain. The MusicXML and MIDI were checked against the excerpt's sounding notes. Compare the earlier pulse and the new soprano entrance against the solo in bars 79–82. The local `review.json` gives the measured positions of the raw instrumental attacks, solo passing tones, written bass notes and exposed intervals.
+
+For an agent or a musician, `inspect_sonority` and the CLI command below include notes held across harmonic changes. The duration counts time with one or more simultaneous minor seconds, major sevenths, or minor ninths involving a backing part. These observations locate sounds for a voicing decision.
+
+```sh
+python3 -m vibacappella sonority runs/eykm-chorus-voicing-01 --start 77 --end 85
+```
+
 ## External validation still outstanding
 
-- Live Prime inference and model-specific tool compatibility have not been verified with a real Prime key.
 - Full-song Demucs separation has not been downloaded and rerun from scratch; the adapter requires a working local installation and models.
 - GAME was adapted from the earlier workflow, but its inference was not rerun during these checks.
 - MuseScore and FluidSynth are optional explicit backends; the delivery checks above used the sampler and proof PDF backend.

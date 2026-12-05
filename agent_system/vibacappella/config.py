@@ -9,23 +9,25 @@ from urllib.parse import urlparse
 DEFAULTS = {
     "llm": {"base_url_env": "PRIME_BASE_URL", "model_env": "PRIME_MODEL",
             "api_key_env": "PRIME_API_KEY",
-            "base_url": "https://api.pinference.ai/api/v1", "model": "z-ai/glm-5.3",
+            "base_url": "https://api.pinference.ai/api/v1", "model": "z-ai/glm-5.4",
             "secrets_file": "secrets/prime.env", "team_id_env": "PRIME_TEAM_ID",
             "include_usage": True,
             "endpoint": "chat/completions", "auth_header": "Authorization",
-            "auth_prefix": "Bearer ", "tool_mode": "native",
+            "auth_prefix": "Bearer ", "tool_mode": "native", "reasoning_effort": "",
             "max_tokens_field": "max_tokens", "max_output_tokens": 4096,
             "timeout_seconds": 120, "retries": 2, "max_calls": 512,
-            "max_total_tokens": 800000, "max_turns_per_window": 12},
+            "max_total_tokens": 800000, "max_turns_per_window": 12, "max_probes_per_stage": 8},
     "analysis": {"python": sys.executable, "separation": "demucs",
                  "demucs_model": "htdemucs_6s", "device": "cpu", "stems_dir": "",
-                 "transcriber": "basic_pitch", "lead_backend": "basic_pitch",
-                 "game_model_dir": "", "game_language": "en",
-                 "tempo": 0.0, "meter": "auto", "first_downbeat_seconds": 0.0,
+                 "transcriber": "basic_pitch", "chord_backend": "auto", "lead_backend": "basic_pitch",
+                 "game_model_dir": "", "game_language": "en", "instrument_model_dir": "",
+                 "alternate_vocal_stem": "", "accompaniment_stem": "", "beat_model": "auto", "word_activity_model": "",
+                 "probe_demucs_model": "auto", "roformer_implementation": "", "roformer_config": "", "roformer_checkpoint": "",
+                 "tempo": 0.0, "meter": "auto", "first_downbeat_seconds": 0.0, "timing_file": "",
                  "timeout_seconds": 7200, "max_audio_seconds": 1200},
     "arrangement": {"title": "A cappella arrangement", "window_bars": 8,
                     "max_phrase_seconds": 10.0, "whistle_min_confidence": 0.8,
-                    "preserve_harmony": True},
+                    "preserve_harmony": True, "engine": "composer"},
     "render": {"python": sys.executable, "audio_backend": "samples",
                "soundfont": "", "musescore": "", "fluidsynth": "fluidsynth",
                "ffmpeg": "ffmpeg", "ffprobe": "ffprobe", "pdf_backend": "musescore",
@@ -50,12 +52,18 @@ def load_config(path=None):
         raise ValueError("llm.tool_mode must be native or json")
     if cfg["llm"]["max_tokens_field"] not in ("max_tokens", "max_completion_tokens"):
         raise ValueError("Unsupported token limit field")
+    if cfg["llm"]["reasoning_effort"] not in ("", "low", "medium", "high", "max"):
+        raise ValueError("Choose a supported llm.reasoning_effort or leave it empty for the provider default")
     if not 1 <= cfg["arrangement"]["window_bars"] <= 8:
         raise ValueError("window_bars must be 1..8")
+    if cfg["arrangement"]["engine"] not in ("composer", "ensemble"):
+        raise ValueError("arrangement.engine must be composer or ensemble")
     if cfg["render"]["audio_backend"] not in ("samples", "musescore", "fluidsynth"):
         raise ValueError("audio_backend must be samples, musescore or fluidsynth")
     if cfg["render"]["pdf_backend"] not in ("musescore", "proof"):
         raise ValueError("pdf_backend must be musescore or proof")
+    if cfg["analysis"]["chord_backend"] not in ("auto", "spectral", "madmom"):
+        raise ValueError("chord_backend must be auto, spectral or madmom")
     if cfg["analysis"]["separation"] not in ("demucs", "provided", "none"):
         raise ValueError("separation must be demucs, provided or none")
     if not cfg["arrangement"]["preserve_harmony"]:
@@ -65,6 +73,8 @@ def load_config(path=None):
             raise ValueError(f"llm.{key} must be a positive integer")
     if not 0 <= cfg["llm"]["retries"] <= 5:
         raise ValueError("llm.retries must be 0..5")
+    if type(cfg["llm"]["max_probes_per_stage"]) is not int or not 0 <= cfg["llm"]["max_probes_per_stage"] <= 64:
+        raise ValueError("llm.max_probes_per_stage must be 0..64")
     return cfg
 
 

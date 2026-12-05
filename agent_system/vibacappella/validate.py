@@ -1,6 +1,11 @@
 """Independent invariants. Musical evidence confidence is never a proof of fidelity."""
-from .music import PARTS, RANGES, DRUMS, GRID, tick_to_seconds, seconds_to_tick, sound_events, effective_evidence
+from bisect import bisect_right
+
+from .music import PARTS, RANGES, DRUMS, GRID, tick_to_seconds, seconds_to_tick, sound_events, effective_evidence, defining_pcs
 from .storage import digest
+from .fidelity import inspect_fidelity, summary
+from .sonority import inspect_sonority, sonority_summary
+from .workload import BREATH_SECONDS, ensemble_texture, vocal_workload
 
 
 def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_min_confidence=.8):
@@ -11,6 +16,35 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
     drums = {d["id"]: d for d in evidence.get("drums", [])}
     def issue(dest, code, **kw):
         dest.append(dict(code=code, **kw))
+    free_spans = []
+    rehearsal = {"timing": score.get("playback_timing", evidence["timing"])}
+    if "composition_format" in score:
+        from .composition import FORMAT, freedom
+        from .music import check_timing
+        if score["composition_format"] != FORMAT or score["timing"] != evidence["timing"]:
+            issue(errors, "composition_source_clock_changed")
+        try:
+            clock = score["playback_timing"]
+            check_timing(clock,score["bars"],clock["anchors"][-1]["seconds"])
+        except (KeyError, IndexError, ValueError, TypeError):
+            issue(errors, "invalid_playback_clock")
+            rehearsal = {"timing": evidence["timing"]}
+        for section, allowed in zip(evidence["performance_sections"],freedom(evidence)):
+            first,last = section["bars"]
+            direction = score["section_directions"].get(str(first),{})
+            if direction.get("bars") != [first,last] or direction.get("mode") not in ("free","anchored"):
+                issue(errors,"invalid_freedom_scope",bar=first)
+            elif direction["mode"]=="free":
+                if not allowed:
+                    issue(errors,"protected_foreground_in_free_section",bar=first)
+                else:
+                    bar=score["bars"][last-1]
+                    a=score["bars"][first-1]["start_tick"]
+                    b=bar["start_tick"]+bar["duration_ticks"]
+                    if free_spans and a==free_spans[-1][1]:
+                        free_spans[-1]=(free_spans[-1][0],b)
+                    else:
+                        free_spans.append((a,b))
     references = {h["id"]: h for h in evidence["harmonies"]}
     for h in score["harmonies"]:
         ref = references.get(h["id"])
@@ -49,13 +83,13 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                     issue(errors, "lead_without_evidence", bar=bi+1)
                 if ns and not any(n["pitch"] % 12 == p % 12 for n in ns):
                     issue(errors, "source_pitch_changed", part=part, bar=bi+1)
-                if ev.get("role") not in ("lead", "piano", "flute", "bass", "vocal_backing", "harmonic_support", "editorial", "vp_source", "vp_editorial"):
+                if ev.get("role") not in ("lead", "piano", "instrumental_line", "flute", "bass", "vocal_backing", "harmonic_support", "editorial", "vp_source", "vp_editorial"):
                     issue(errors, "unknown_musical_role", part=part, bar=bi+1)
                 if part == "Whistle" and ev.get("role") != "flute":
                     issue(errors, "whistle_role", bar=bi+1)
                 if part == "Lead" and ev.get("role") != "lead":
                     issue(errors, "lead_role", bar=bi+1)
-                if ev.get("role") in ("lead", "piano", "flute", "bass", "vocal_backing"):
+                if ev.get("role") in ("lead", "piano", "instrumental_line", "flute", "bass", "vocal_backing"):
                     matching = [n for n in ns if n["pitch"] % 12 == p % 12]
                     if not matching:
                         issue(errors, "source_pitch_changed", part=part, bar=bi+1)
@@ -63,7 +97,9 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                     if matching and not any(seconds_to_tick(evidence, n["start"])-GRID <= a <= seconds_to_tick(evidence, n["end"])+GRID for n in matching):
                         issue(errors, "source_time_mismatch", part=part, bar=bi+1)
                     valid_role = {"lead": lambda n: n["role"] == "lead",
-                                  "piano": lambda n: n["source"] in ("piano", "guitar"),
+                                  "piano": lambda n: n["source"] in ("piano", "guitar") or
+                                                     (n["source"] == "accompaniment" and n.get("estimator") == "mixture_transients"),
+                                  "instrumental_line": lambda n: n["source"] in ("other", "piano", "guitar", "accompaniment", "mix"),
                                   "flute": lambda n: n["instrument"] == "flute",
                                   "bass": lambda n: n["source"] == "bass",
                                   "vocal_backing": lambda n: n["role"] in ("backing", "backing_candidate")}[ev["role"]]
@@ -88,18 +124,23 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                 issue(warnings, "voice_crossing", bar=bi+1, tick=tick)
                 break
     lo, hi = score["bars"][start-1]["start_tick"], score["bars"][end-1]["start_tick"]+score["bars"][end-1]["duration_ticks"]
+    sounding_parts = {p: sound_events(score, p) for p in PARTS}
+    bar_starts = [b["start_tick"] for b in score["bars"]]
+    window_start, window_end = tick_to_seconds(rehearsal, lo), tick_to_seconds(rehearsal, hi)
     for h in score["harmonies"]:
         if h["end_tick"] <= lo or h["start_tick"] >= hi:
             continue
         c = h["candidates"][h["selected"]]
         sounding, bass = set(), set()
         for part in ("Soprano", "Alto", "Tenor", "Bass"):
-            for ev in sound_events(score, part):
+            for ev in sounding_parts[part]:
                 if ev["start"] < h["end_tick"] and ev["end"] > h["start_tick"]:
                     sounding.add(ev["pitch"] % 12)
                     if part == "Bass":
                         bass.add(ev["pitch"] % 12)
-        missing = set(c.get("required_pcs", []))-sounding
+        if any(a <= h["start_tick"] and h["end_tick"] <= b for a,b in free_spans):
+            continue
+        missing = defining_pcs(c)-sounding
         if missing:
             issue(errors, "missing_harmonic_colour", harmony=h["id"], symbol=c["symbol"], pitch_classes=sorted(missing))
         if c["bass_pc"] not in bass:
@@ -119,15 +160,20 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                 nxt = all_events[i+1] if i+1 < len(all_events) else None
                 if not nxt or not nxt[1].get("tie_stop") or nxt[1]["pitch"] != ev["pitch"] or tick+ev["duration"] != nxt[0]:
                     issue(errors, "broken_tie_start", part=part, tick=tick)
-        phrase_start, last_end = None, None
+        phrase_start, last_end, warned = None, None, False
         previous_event = None
-        for ev in sound_events(score, part):
-            a, b = tick_to_seconds(evidence, ev["start"]), tick_to_seconds(evidence, ev["end"])
-            if last_end is None or a-last_end >= .12:
-                phrase_start = a
-            if b-phrase_start > max_phrase_seconds and lo <= ev["start"] < hi:
-                issue(warnings, "long_phrase", part=part, seconds=round(b-phrase_start, 2))
-                phrase_start = a
+        for ev in sounding_parts[part]:
+            if ev["start"] >= hi:
+                break
+            a, b = tick_to_seconds(rehearsal, ev["start"]), tick_to_seconds(rehearsal, ev["end"])
+            if last_end is None or a-last_end >= BREATH_SECONDS - 1e-9:
+                phrase_start, warned = a, False
+            limit = max(window_start, phrase_start + max_phrase_seconds)
+            if not warned and min(b, window_end) > limit + 1e-9:
+                tick = seconds_to_tick(rehearsal, max(a, limit))
+                issue(warnings, "long_phrase", part=part, bar=bisect_right(bar_starts, tick),
+                      seconds=round(min(b, window_end)-phrase_start, 2))
+                warned = True
             if part != "VP" and previous_event and a-previous_event["end_seconds"] < 2 and lo <= ev["start"] < hi:
                 if abs(ev["pitch"]-previous_event["pitch"]) > 12:
                     issue(warnings, "large_melodic_leap", part=part, tick=ev["start"], semitones=ev["pitch"]-previous_event["pitch"])
@@ -139,7 +185,8 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
         ("piano", ["Soprano", "Alto", "Tenor"], lambda n: n["source"] == "piano"),
         ("vocal_backing", ["Soprano", "Alto", "Tenor"], lambda n: n["role"] in ("backing", "backing_candidate"))):
         src = [n for n in evidence["notes"] if predicate(n) and lo <= seconds_to_tick(evidence, n["start"]) < hi]
-        represented = {s for p in parts for ev in sound_events(score, p) if ev.get("role") == role and lo <= ev["start"] < hi for s in ev["source_ids"]}
+        represented = {s for p in parts for bar in score["score"][p][start-1:end]
+                       for ev in bar if ev.get("role") == role for s in ev["source_ids"]}
         if src and not represented:
             issue(errors if role == "lead" else warnings, "missing_source_layer", role=role)
         if role == "lead" and src:
@@ -147,7 +194,18 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
             if lost:
                 issue(warnings, "lead_candidates_not_used", source_ids=lost[:40], count=len(lost))
     relevant_drums = [d for d in evidence.get("drums", []) if lo <= seconds_to_tick(evidence, d["time"]) < hi]
-    if relevant_drums and not any(lo <= ev["start"] < hi for ev in sound_events(score, "VP")):
+    if relevant_drums and not any(lo <= ev["start"] < hi for ev in sounding_parts["VP"]):
         issue(warnings, "vp_absent_despite_source_drums")
-    return {"passed": not errors, "errors": errors, "warnings": warnings,
-            "human_listening_review": False, "scope": [start, end], "score_digest": digest(score)}
+    workload, workload_warnings = vocal_workload(score, sounding_parts, start, end)
+    warnings.extend(workload_warnings)
+    texture, texture_warnings = ensemble_texture(score, sounding_parts, start, end)
+    warnings.extend(texture_warnings)
+    review = summary(inspect_fidelity(score, evidence, start, end)) if not errors else None
+    if review and review["uncertain_melody_attacks"]:
+        issue(warnings, "uncertain_melody_attacks", count=review["uncertain_melody_attacks"],
+              detail="inspect_fidelity lists source times, competing pitches and ambiguous attacks")
+    harmonic_review=inspect_sonority(score,evidence,start,end,limit=1,sounding=sounding_parts) if not errors else None
+    return {"passed": not errors, "errors": errors, "warnings": warnings, "musical_review": review,
+            "workload": workload, "texture": texture, "human_listening_review": False,
+            "sonority":sonority_summary(harmonic_review) if harmonic_review else None,
+            "scope": [start, end], "score_digest": digest(score)}

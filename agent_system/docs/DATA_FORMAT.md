@@ -42,6 +42,9 @@ This illustrates fields rather than a complete melody. Generate a working sample
 | `notes[].source` | Actual analysis source, such as piano, guitar, bass, vocals, lead, backing, flute, or other |
 | `role` | Evidence role before arrangement: candidate, lead, backing, backing_candidate, or flute |
 | `instrument_confidence` | Flute attribution confidence used by the threshold; a high melody alone does not justify 1.0 |
+| `notation_tick`, `notation_end` | Subdivision chosen on the recording clock for a decoded melody |
+| `observed_start`, `onset_basis` | Measured attack in source seconds and supporting detector or pitch envelope. A missing measurement is recorded as null |
+| `alternative_pitch`, `pitch_margin`, `uncertainties` | Competing MIDI pitch, difference between the two acoustic/context scores, and reasons to review a note |
 | `syllable` | Optional aligned lyric syllable, not a full lyric-ASR input interface |
 | `harmonies[].locked` | Prevents the LLM from replacing reference harmony with another candidate; corrections require new evidence |
 | `required_pcs` | Defining pitch classes required in the sounding parts, including thirds and relevant sevenths, ninths, or suspensions |
@@ -74,6 +77,31 @@ A typical note event contains:
 Source notes may be octave-displaced, but their pitch classes cannot change while retaining the original source ID. Lead and Whistle require provenance. `harmonic_support`, `editorial`, and `vp_editorial` explicitly mark newly arranged material. `vp_source` references drum-onset IDs.
 
 VP syllables map to GM MIDI notes: K=36, pf=38, ka=37, t=42, ts=46, ksh=49, dm=45. Every vocal and VP part is monophonic; overlapping events are invalid.
+
+## Phrase choices
+
+The optional `phrase` argument to `arrange_bars` describes a musical phrase. A call can cover several bars.
+
+```json
+{
+  "roles": {"Soprano": "support", "Alto": "line", "Tenor": "rest"},
+  "articulation": "connected",
+  "bass": "anchor",
+  "entry_ticks": 240,
+  "release_ticks": 240,
+  "reason": "Let Alto carry the piano contour beneath the lead, then release before the next line."
+}
+```
+
+Choose at most one owner for the instrumental material. A `line` sings across the phrase. An `answer` enters on a source onset in a lead rest and ends when the lead returns. Supporting singers can take a backing-vocal candidate or hold defining chord tones for a harmonic span. A singer marked `rest` stays silent. An infeasible cast can produce a missing-colour validation error.
+
+`connected` reduces competing onsets and can combine adjacent untexted detections of one pitch, retaining their source IDs. Source duration and the next chosen onset determine the release. `rhythmic` retains separate attacks at successive source onsets, including quick repeated pitches. Density influences connected-line selection, source bass motion and VP. The bass can sustain the selected inversion with `anchor` or add source-led movement with `source`. A positive `entry_ticks` delays the upper three singers at the beginning of the phrase. A positive `release_ticks` sets aside the end of the phrase for a SATB rest.
+
+The score stores the effective settings by bar number in `phrase_plans`. Re-arranging a bar reuses its plan. A new bar in the same section inherits the preceding cast. Entry and release offsets apply only at the specified phrase boundaries. At a new section the default gives Soprano the line and Alto and Tenor support. `inspect_bars` exposes the previous bar's plan as well as the current plans. Older scores can be inspected and validated without this field.
+
+`validate` returns `workload` for Lead and SATB. Attacks and note durations are measured after ties, using timing anchors. Each part has an attack count, a count of notes under 200 ms, a peak bar rate, a count of rest gaps of at least 120 ms, and the central 80% of its sounding register by time. Bar warnings identify fast patterns, close repeats, quick leaps and concurrent movement. These are rehearsal prompts, and the agent can record its reason for keeping a figure.
+
+`texture.unison_seconds` measures elapsed time when at least two pitched voices sing the same MIDI pitch, including Lead and Whistle. Multiple simultaneous pairs count once. `unisons_by_pair_seconds` lists each pair separately. `octave_seconds_except_bass` measures octave doublings among the upper parts, letting a bass pedal be evaluated separately. A `voice_unison` warning locates each uninterrupted pair and pitch. `attacks` and `same_pitch_reattacks` include VP. A repeated attack follows the same pitch or percussion sound after at most half a second of rest. A continuing tie contributes no new attack. Sparse VP places at most one source hit per selected metrical pulse, including dotted beats in compound eighth-note meters.
 
 ## Adding tools and models
 

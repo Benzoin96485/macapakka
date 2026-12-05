@@ -1,137 +1,311 @@
-"""Source-conditioned orchestration tools; the LLM chooses texture and edits events."""
+"""Source-conditioned orchestration tools; the LLM chooses phrase roles and edits events."""
 from copy import deepcopy
+from itertools import groupby
 
-from .music import (PARTS, RANGES, GRID, TPQ, DRUMS, note, nearest_pitch,
-                    seconds_to_tick, tick_to_seconds, fill_rests, effective_evidence)
+from .music import (PARTS, RANGES, GRID, TPQ, DRUMS, note, seconds_to_tick, tick_to_seconds,
+                    fill_rests, effective_evidence, contour_octave, singing_range)
+from .figures import exposed_figures
+from .phrasing import (UPPER, BarVoices, phrase_plan, motion_line, bass_span,
+                      backing_voices, harmonic_support)
 
 
-def source_spans(e):
-    return [(max(0, round(seconds_to_tick(e, n["start"])/GRID)*GRID),
-             max(GRID, round(seconds_to_tick(e, n["end"])/GRID)*GRID), n) for n in e["notes"]]
+def source_spans(evidence):
+    spans = []
+    for n in evidence["notes"]:
+        start = max(0, round(seconds_to_tick(evidence, n["start"]) / GRID) * GRID)
+        end = round(seconds_to_tick(evidence, n["end"]) / GRID) * GRID
+        spans.append((start, max(start + GRID, end), n))
+    return spans
 
 
-def events_from_cells(cells):
-    events, i = [], 0
-    while i < len(cells):
-        ev = cells[i]
-        j = i+1
-        while j < len(cells) and cells[j] == ev:
-            j += 1
-        if ev is None:
-            events.append(note(None, i*GRID, (j-i)*GRID, "rest"))
+def whistle_register(notes, minimum_confidence=.8):
+    """Choose a common octave across a flute phrase, including notes in adjacent bars."""
+    flute = sorted((n for n in notes if n["instrument"] == "flute" and
+                   n.get("instrument_confidence", 0) >= minimum_confidence), key=lambda n: n["start"])
+    phrases = []
+    for n in flute:
+        if not phrases or n["start"] - phrases[-1][-1]["end"] > 2:
+            phrases.append([])
+        phrases[-1].append(n)
+    pitches = {}
+    lo, hi = RANGES["Whistle"]
+    for phrase in phrases:
+        shift = 12 * contour_octave([n["pitch"] for n in phrase], "Whistle")
+        for n in phrase:
+            p = n["pitch"] + shift
+            while p > hi:
+                p -= 12
+            while p < lo:
+                p += 12
+            pitches[n["id"]] = p
+    return pitches
+
+
+def measured_groove(bar, groove, style):
+    """Realize a recurring measured pattern. Articulations belong to one VP performer."""
+    if style == "silent":
+        return []
+    hits = groove.get("hits", [])
+    events = []
+    for hit in hits:
+        if style == "sparse" and hit.get("ornament"):
+            continue
+        length = hit.get("duration", GRID)
+        offset = hit["offset"]
+        if (type(offset) is not int or type(length) is not int or min(offset, length) < 0 or
+                not length or offset % GRID or length % GRID or offset + length > bar["duration_ticks"]):
+            raise ValueError("VP groove falls outside the bar or notation grid")
+        syllable = hit["kind"]
+        events.append(note(DRUMS[syllable], offset, length, "vp_editorial",
+                           velocity=hit["velocity"], syllable=syllable))
+    # This also detects two requested articulations at the same time.
+    return [ev for ev in fill_rests(events, bar["duration_ticks"]) if ev["pitch"] is not None]
+
+
+def events_from_cells(cells, connected=False, attack_ids=()):
+    events, last = [], None
+    for index, cell in enumerate(cells):
+        same_gesture = cell is last
+        if connected and cell and last and cell["role"] == last["role"] == "piano":
+            new_motif_attack = any(s in attack_ids and s not in last["source_ids"] for s in cell["source_ids"])
+            same_gesture |= (cell["pitch"] == last["pitch"] and not new_motif_attack and
+                             not cell["syllable"] and not last["syllable"])
+        if cell and last and cell["role"] == last["role"] == "harmonic_support":
+            same_gesture |= cell["pitch"] == last["pitch"] and cell["syllable"] == last["syllable"]
+        if events and same_gesture:
+            ev = events[-1]
+            ev["duration"] += GRID
+            if cell and cell is not last:
+                ev["source_ids"] = list(dict.fromkeys(ev["source_ids"] + cell["source_ids"]))
+                ev["confidence"] = max(ev["confidence"], cell["confidence"])
         else:
-            events.append(dict(ev, offset=i*GRID, duration=(j-i)*GRID))
-        i = j
+            ev = dict(cell) if cell else note(None, 0, GRID, "rest")
+            events.append(dict(ev, offset=index * GRID, duration=GRID))
+        last = cell
     return events
 
 
+def join_barline(score, right, plans, source_onsets, attack_ids=()):
+    """Reconcile both halves of ties when either side of an existing draft is regenerated."""
+    if not 1 <= right < len(score["bars"]):
+        return
+    same_section = score["bars"][right-1].get("section") == score["bars"][right].get("section")
+    left_plan, right_plan = plans.get(str(right)), plans.get(str(right + 1))
+    for part in PARTS:
+        left, after = score["score"][part][right-1:right+1]
+        if not left or not after:
+            continue
+        old_start = left[-1].pop("tie_start", False)
+        old_stop = after[0].pop("tie_stop", False)
+        a, b = left[-1], after[0]
+        if a["pitch"] is None or a["pitch"] != b["pitch"] or part == "VP":
+            continue
+        shared_source = bool(set(a["source_ids"]).intersection(b["source_ids"]))
+        downbeat = score["bars"][right]["start_tick"]
+        if any(s in attack_ids and source_onsets.get(s)==downbeat and s not in a["source_ids"] for s in b["source_ids"]):
+            continue
+        new_attack = any(source_onsets.get(s) == downbeat for s in b["source_ids"] if s not in a["source_ids"])
+        if new_attack:
+            shared_source = False
+        holding = False
+        if same_section and left_plan and right_plan:
+            if part == "Bass":
+                holding = left_plan["bass"] == right_plan["bass"] == "anchor"
+            elif part in UPPER:
+                holding = (left_plan["roles"][part] == right_plan["roles"][part] == "support"
+                           and a["role"] == b["role"] == "harmonic_support")
+                if a["role"] == b["role"] == "piano" and not a["syllable"] and not b["syllable"]:
+                    holding = (left_plan["articulation"] == right_plan["articulation"] == "connected"
+                               and left_plan["roles"][part] == right_plan["roles"][part]
+                               and left_plan.get("reason") == right_plan.get("reason"))
+        if (not same_section and left_plan and right_plan and part in UPPER
+                and left_plan.get("lead_relation") == right_plan.get("lead_relation") == "underlay"
+                and a["role"] == b["role"] == "harmonic_support" and not new_attack):
+            pcs = [set(h["candidates"][h["selected"]]["pcs"]) for h in score["harmonies"]
+                   if h["start_tick"] <= downbeat <= h["end_tick"]]
+            holding = bool(pcs) and all(a["pitch"] % 12 in chord for chord in pcs)
+        if shared_source or holding or (old_start and old_stop):
+            a["tie_start"] = b["tie_stop"] = True
+
+
+def sparse_accents(hits, bar, density):
+    """Keep source drum attacks on a few distinct pulses, leaving the remaining beats open."""
+    unit = TPQ * 4 // bar["denominator"] // GRID
+    if bar["denominator"] == 8 and bar["numerator"] > 3 and bar["numerator"] % 3 == 0:
+        unit *= 3
+    length = bar["duration_ticks"] // GRID
+    pulses = (length + unit - 1) // unit
+    winners = {}
+    for i, (priority, drum) in hits.items():
+        if length > 4 and i == length - 1:
+            continue  # The breath reserved at the end cannot carry an accent.
+        beat, offset = divmod(i, unit)
+        rank = (priority + .4 * (1 - offset / unit), -offset)
+        if beat not in winners or rank > winners[beat][0]:
+            winners[beat] = (rank, i, drum)
+    ordered = sorted(winners.items(), key=lambda pair: (pair[0] == 0, pair[1][0]), reverse=True)
+    limit = max(1, round(pulses * density))
+    return {i: (rank[0], d) for _, (rank, i, d) in ordered[:limit]}
+
+
 def arrange_bars(score, evidence, start, end, texture="flow", backing=True,
-                 vp_style="source", density=0.65, whistle_min_confidence=.8):
+                 vp_style="source", density=0.65, whistle_min_confidence=.8, phrase=None):
+    if not 1 <= start <= end <= len(score["bars"]):
+        raise ValueError("Invalid bar range")
     if texture not in ("flow", "sustain", "sparse") or vp_style not in ("source", "sparse", "drive", "fill", "silent"):
         raise ValueError("Unknown texture or VP style")
     if not 0.1 <= density <= 1:
         raise ValueError("density must be 0.1..1")
+    explicit = phrase_plan(phrase) if phrase is not None else None
+    if explicit:
+        entry, release = explicit["entry_ticks"], explicit["release_ticks"]
+        if (entry >= score["bars"][start-1]["duration_ticks"] or release >= score["bars"][end-1]["duration_ticks"]
+                or (start == end and entry + release >= score["bars"][start-1]["duration_ticks"])):
+            raise ValueError("Phrase entry and release must leave room to sing")
     evidence = effective_evidence(score, evidence)
     spans = source_spans(evidence)
-    previous = {p: (RANGES[p][0]+RANGES[p][1])//2 for p in RANGES}
-    if start > 1:
-        for p in previous:
-            for ev in reversed(score["score"][p][start-2]):
-                if ev["pitch"] is not None:
-                    previous[p] = ev["pitch"]
-                    break
+    whistle_pitches = whistle_register(evidence["notes"], whistle_min_confidence)
+    figures = exposed_figures(evidence)
+    omitted_feature_notes = []
+    structural_ids = {n["id"] for seq in figures.values() for n in seq}
+    structural_ids.update(n["id"] for n in evidence["notes"] if n.get("phrase_feature"))
+    # Choose a single provisional keyboard/guitar source for a connected phrase. Multiple
+    # detections on one pulse contribute once, so bleed cannot win by duplicating onsets.
+    strengths = {p:{} for p in ("piano","guitar")}
+    lo = score["bars"][start-1]["start_tick"]
+    hi = score["bars"][end-1]["start_tick"] + score["bars"][end-1]["duration_ticks"]
+    for a,b,n in spans:
+        if lo<=a<hi and n["source"] in strengths:
+            pulse = a//(TPQ//2)
+            bucket = strengths[n["source"]]
+            bucket[pulse] = max(bucket.get(pulse,0),n["confidence"]*min(1,(b-a)/(TPQ//2)))
+    line_source = max(strengths,key=lambda p:sum(strengths[p].values())*(1.12 if p=="piano" else 1))
+    previous = {p: sum(RANGES[p]) // 2 for p in RANGES}
+    for part in previous:
+        # Re-enter near a comfortable register after a full bar off. An old low
+        # note from the preceding phrase can otherwise force an octave jump.
+        first = max(0, start-2) if part in UPPER else 0
+        for bar_events in reversed(score["score"][part][first:start-1]):
+            last = next((e for e in reversed(bar_events) if e["pitch"] is not None), None)
+            if last:
+                previous[part] = last["pitch"]
+                break
+
+    plans = score.setdefault("phrase_plans", {})
     for bi in range(start-1, end):
         bar = score["bars"][bi]
         base, dur = bar["start_tick"], bar["duration_ticks"]
-        cells = {p: [None]*(dur//GRID) for p in PARTS}
-        local = [(max(0, a-base), min(dur, max(a+GRID, b)-base), n)
+        if explicit:
+            plan = dict(explicit, entry_ticks=explicit["entry_ticks"] if bi+1 == start else 0,
+                        release_ticks=explicit["release_ticks"] if bi+1 == end else 0)
+        elif str(bi+1) in plans:
+            plan = plans[str(bi+1)]
+        elif bi and str(bi) in plans and bar.get("section") == score["bars"][bi-1].get("section"):
+            plan = dict(plans[str(bi)], entry_ticks=0, release_ticks=0)
+        else:
+            plan = phrase_plan(None)
+        if plan["articulation"]=="connected" and not plan.get("line_source") and all(strengths.values()):
+            plan = dict(plan, line_source=line_source)
+        plans[str(bi+1)] = plan
+        cell_times = [tick_to_seconds(score, base + t) for t in range(0, dur+GRID, GRID)]
+        voices = BarVoices(dur, previous, cell_times, plan.get("soprano_highlight",""))
+        cells = voices.cells
+        entry = plan.get("entry_ticks", 0) // GRID
+        stop = (dur - plan["release_ticks"]) // GRID
+        local = [(max(0, a-base)//GRID, min(dur, b-base)//GRID, n)
                  for a, b, n in spans if a < base+dur and b > base]
         local.sort(key=lambda row: (row[0], -row[2]["confidence"]))
-
-        def put(part, a, b, n, role, exact=False):
-            p = n["pitch"] if exact and RANGES[part][0] <= n["pitch"] <= RANGES[part][1] else nearest_pitch(n["pitch"] % 12, part, previous[part])
-            for i in range(a//GRID, min(len(cells[part]), max(a+GRID, b)//GRID)):
-                if cells[part][i] is None:
-                    cells[part][i] = note(p, 0, GRID, role, [n["id"]],
-                                          80 if part == "Lead" else 64, n.get("syllable", ""), n["confidence"])
-            previous[part] = p
-
-        # Preserve melody pitch classes; only register is adaptable.
         for a, b, n in local:
             if n["role"] == "lead":
-                put("Lead", a, b, n, "lead", exact=True)
+                voices.transcription("Lead", a, b, n, "lead")
             elif n["instrument"] == "flute" and n.get("instrument_confidence", 0) >= whistle_min_confidence:
-                put("Whistle", a, b, n, "flute", exact=True)
-            elif n["source"] == "bass":
-                put("Bass", a, b, n, "bass", exact=True)
+                voices.transcription("Whistle", a, b, dict(n, pitch=whistle_pitches[n["id"]]), "flute")
 
-        # Actual source onsets and pitches determine the moving accompaniment.
-        piano = [(a, b, n) for a, b, n in local if n["source"] in ("piano", "guitar")]
-        for a, b, n in piano:
-            if n["confidence"] < .15 or (texture == "sparse" and n["confidence"] < .45):
-                continue
-            candidates = []
-            for p in ("Soprano", "Alto", "Tenor"):
-                if cells[p][a//GRID] is not None:
+        chords = []
+        for h in score["harmonies"]:
+            a = max(0, h["start_tick"] - base) // GRID
+            b = min(stop, (h["end_tick"] - base) // GRID)
+            if a < b:
+                chord = h["candidates"][h["selected"]]
+                chords.append((a, b, chord))
+        if (bi == 0 and dur < TPQ and evidence.get("performance_sections")
+            and score["harmonies"][0]["end_tick"] > dur
+            and not any(n["source"]=="bass" and n["confidence"]>=.6 for _,_,n in local)):
+            chords = []
+        if plan["bass"] == "anchor":
+            for _, group in groupby(chords, key=lambda item: item[2]["bass_pc"]):
+                spans_with_same_bass = list(group)
+                a, _, chord = spans_with_same_bass[0]
+                bass_span(voices, local, a, spans_with_same_bass[-1][1], chord, "anchor", density)
+        else:
+            groove = evidence.get("groove_bars", {}).get(str(bi+1))
+            pulses = {h["offset"]//GRID for h in groove["hits"]} if groove is not None else None
+            for a, b, chord in chords:
+                bass_span(voices, local, a, b, chord, "source", density, pulses)
+        supporting = [p for p in UPPER if plan["roles"][p] == "support"]
+        upper_chords = [(max(entry, a), b, chord) for a, b, chord in chords if b > entry]
+        owner = next((p for p in UPPER if plan["roles"][p] in ("line", "answer")), None)
+        featured = [(a, b, n) for a, b, n in local if n.get("phrase_feature") in ("piano_theme", "vocalise")]
+        pickup_singer = next((n["motif_singer"] for _, _, n in featured if n.get("pickup_into") and n.get("motif_singer")), None)
+        figure = figures.get(bi+1,[]) if owner and plan["roles"][owner]=="line" else []
+        if figure and not featured:
+            by_id = {n["id"]:(a,b,n) for a,b,n in local}
+            shift = contour_octave([e["pitch"] for e in figure],owner,voices.highlight)
+            for e in figure:
+                a,b,n = by_id[e["id"]]
+                featured.append((a,b,dict(n,phrase_feature="piano_theme",phrase_octaves={owner:shift})))
+        owner = owner or pickup_singer
+        if owner and featured:
+            low, high = singing_range(owner, voices.highlight)
+            assigned = {n.get("phrase_octaves", {}).get(owner) for _, _, n in featured}
+            shift = next(iter(assigned)) if len(assigned) == 1 else None
+            if shift is None or any(not low <= n["pitch"] + 12 * shift <= high for _, _, n in featured):
+                shift = contour_octave([n["pitch"] for _, _, n in featured], owner, voices.highlight)
+            for i, (a, b, n) in enumerate(featured):
+                a, b = max(entry, a), min(stop, b)
+                if i+1<len(featured):
+                    b = min(b,featured[i+1][0])
+                if plan["roles"][owner] == "answer" and not n.get("pickup_into"):
+                    b = next((i for i in range(a, b) if cells["Lead"][i]), b)
+                if b <= a:
                     continue
-                pitch = nearest_pitch(n["pitch"] % 12, p, previous[p])
-                if any(cells[q][a//GRID] and
-                       ((PARTS.index(q) < PARTS.index(p) and cells[q][a//GRID]["pitch"] < pitch) or
-                        (PARTS.index(q) > PARTS.index(p) and cells[q][a//GRID]["pitch"] > pitch))
-                       for q in ("Soprano", "Alto", "Tenor", "Bass")):
+                role = "vocal_backing" if n["phrase_feature"] == "vocalise" else "piano"
+                performer = n.get("motif_singer", owner)
+                if performer not in UPPER:
+                    raise ValueError("An exposed sung motif needs an upper-voice assignment")
+                low,high = singing_range(performer,voices.highlight)
+                pitch = n.get("motif_written_pitch", n["pitch"] + shift * 12)
+                if pitch % 12 != n["pitch"] % 12:
+                    raise ValueError("A phrase handoff must preserve the source pitch class")
+                if not low <= pitch <= high:
+                    omitted_feature_notes.append(dict(bar=bi+1,part=performer,source_id=n["id"],
+                                                      proposed_pitch=pitch,range=[low,high]))
                     continue
-                candidates.append((abs(pitch-previous[p])+.3*abs(pitch-n["pitch"]), p))
-            if candidates:
-                p = min(candidates)[1]
-                release = min(b, a+(TPQ if texture == "sustain" else TPQ//2))
-                put(p, a, release, n, "piano")
-
-        # Source backing is distinct from editorial support and never called verified.
+                voices.place(performer, a, b, pitch, role, [n], n.get("syllable", ""), velocity=74)
         if backing:
-            for a, b, n in local:
-                if n["role"] not in ("backing", "backing_candidate"):
-                    continue
-                p = min(("Alto", "Tenor", "Soprano"),
-                        key=lambda p: sum(c is not None for c in cells[p][a//GRID:b//GRID]))
-                put(p, a, b, n, "vocal_backing")
-
-        harmonies = [h for h in score["harmonies"] if h["start_tick"] < base+dur and h["end_tick"] > base]
-        for h in harmonies:
-            c = h["candidates"][h["selected"]]
-            a, b = max(0, h["start_tick"]-base)//GRID, min(dur, h["end_tick"]-base)//GRID
-            if a == b:
-                continue
-            # Maintain slash bass even where the source bass transcriber is sparse.
-            for i in range(a, b):
-                if cells["Bass"][i] is None:
-                    cells["Bass"][i] = note(nearest_pitch(c["bass_pc"], "Bass", previous["Bass"]), 0, GRID, "harmonic_support", velocity=57, syllable="dum")
-            required = c.get("required_pcs", c["pcs"])
-            present = {v["pitch"] % 12 for p in ("Soprano", "Alto", "Tenor", "Bass") for v in cells[p][a:b] if v}
-            missing = [pc for pc in required if pc not in present]
-            for pc in missing + [pc for pc in c["pcs"] if pc not in missing]:
-                options = [(sum(v is None for v in cells[p][a:b]), p) for p in ("Tenor", "Alto", "Soprano")]
-                free, p = max(options)
-                if free == 0:
-                    break
-                pitch = nearest_pitch(pc, p, previous[p])
-                for i in range(a, b):
-                    if cells[p][i] is None:
-                        cells[p][i] = note(pitch, 0, GRID, "harmonic_support", velocity=48 if texture == "sparse" else 56, syllable="oo")
-                previous[p] = pitch
-
-        # Register correction changes octaves, never source pitch classes.
-        import itertools
-        for i in range(dur//GRID):
-            present = [(p, cells[p][i]) for p in ("Soprano", "Alto", "Tenor", "Bass") if cells[p][i]]
-            choices = [[x for x in range(RANGES[p][0], RANGES[p][1]+1) if x % 12 == ev["pitch"] % 12] for p, ev in present]
-            combinations = [xs for xs in itertools.product(*choices) if all(x >= y for x, y in zip(xs, xs[1:]))]
-            if combinations:
-                best = min(combinations, key=lambda xs: sum(abs(x-ev["pitch"])*(3 if ev["role"] == "piano" else 1) for x, (_, ev) in zip(xs, present)))
-                for pitch, (p, ev) in zip(best, present):
-                    cells[p][i] = dict(ev, pitch=pitch)
+            owners = {source: (p, ev["pitch"]) for p in UPPER if bi
+                      for ev in score["score"][p][bi-1][-1:] if ev["role"] == "vocal_backing"
+                      for source in ev["source_ids"]}
+            candidates = [row for row in local if not row[2].get("phrase_feature")] if owner and featured else local
+            backing_voices(voices, candidates, supporting, entry, stop, upper_chords, owners,
+                           plan["articulation"] == "connected")
+        if owner and not featured:
+            motion_line(voices, local, owner, stop, plan, texture, density)
+        underlay = plan.get("lead_relation") == "underlay" and plan["articulation"] == "connected"
+        for a, b, chord in upper_chords:
+            held = supporting
+            if (owner and not featured and underlay and plan["roles"][owner] == "line"
+                    and any(cells["Lead"][a:b]) and not any(cells[owner][a:b])):
+                held = [p for p in UPPER if p == owner or p in supporting]
+            harmonic_support(voices, held, a, b, chord, texture, underlay=underlay)
 
         # Single performer VP: one articulation per cell, source-led density and fills.
-        if vp_style != "silent":
+        groove = evidence.get("groove_bars", {}).get(str(bi + 1))
+        if groove is not None:
+            for ev in measured_groove(bar, groove, vp_style):
+                i = ev["offset"] // GRID
+                cells["VP"][i:i+ev["duration"]//GRID] = [ev] * (ev["duration"]//GRID)
+        elif vp_style != "silent":
             hits = {}
             for d in evidence.get("drums", []):
                 tick = round(seconds_to_tick(evidence, d["time"])/GRID)*GRID-base
@@ -140,8 +314,13 @@ def arrange_bars(score, evidence, start, end, texture="flow", backing=True,
                         continue
                     index = tick//GRID
                     priority = d["strength"] + (.2 if d["kind"] != "t" else 0)
+                    if vp_style == "sparse":
+                        preferred = "K" if index == 0 else "pf"
+                        priority += .12 if d["kind"] == preferred else 0
                     if index not in hits or priority > hits[index][0]:
                         hits[index] = (priority, d)
+            if vp_style == "sparse":
+                hits = sparse_accents(hits, bar, density)
             for i, (_, d) in hits.items():
                 cells["VP"][i] = note(DRUMS[d["kind"]], 0, GRID, "vp_source", [d["id"]],
                                       int(55+35*d["strength"]), d["kind"])
@@ -156,17 +335,29 @@ def arrange_bars(score, evidence, start, end, texture="flow", backing=True,
             if len(cells["VP"]) > 4:
                 cells["VP"][-1] = None
 
-        # Staggered breathing; don't remove an entire source onset.
-        for index, p in enumerate(("Soprano", "Alto", "Tenor", "Bass")):
-            if (bi+index) % 3 == 2 and len(cells[p]) > 1 and cells[p][-1] == cells[p][-2]:
-                cells[p][-1] = None
         for p in PARTS:
-            score["score"][p][bi] = events_from_cells(cells[p])
+            connected = p in UPPER and plan["articulation"] == "connected"
+            score["score"][p][bi] = events_from_cells(cells[p], connected, structural_ids)
+            if p in previous:
+                last = next((v for v in reversed(cells[p]) if v), None)
+                if last:
+                    previous[p] = last["pitch"]
+                elif p in UPPER:
+                    previous[p] = sum(RANGES[p]) // 2
         if bi+1 not in score["arranged_bars"]:
             score["arranged_bars"].append(bi+1)
-    score["decisions"].append(dict(tool="arrange_bars", start=start, end=end, texture=texture,
-                                    backing=backing, vp_style=vp_style, density=density))
-    return {"arranged": list(range(start, end+1))}
+    source_onsets = {n["id"]: a for a, _, n in spans}
+    for right in range(start-1, end+1):
+        join_barline(score, right, plans, source_onsets, structural_ids)
+    decision = dict(tool="arrange_bars", start=start, end=end, texture=texture,
+                    backing=backing, vp_style=vp_style, density=density)
+    if explicit:
+        decision["phrase"] = explicit
+    if omitted_feature_notes:
+        decision["unvoiced_figure_notes"] = omitted_feature_notes
+    score["decisions"].append(decision)
+    return {"arranged": list(range(start, end+1)), "phrase_plans": {k: plans[k] for k in map(str, range(start, end+1))},
+            "unvoiced_figure_notes": omitted_feature_notes}
 
 
 def replace_events(score, part, bar, events, reason):

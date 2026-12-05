@@ -43,7 +43,8 @@ def score_pdf(score, path, parts=PARTS, font_file=""):
             bar_width = usable/len(bars)
             first = bars[0]
             us = next((us for tick, us in reversed(tempo_events(score)) if tick <= first["start_tick"]), 500000)
-            text(left, top+48, f"m. {first['number']}  |  quarter = {60e6/us:.1f}", 9)
+            label = first.get("display_number", first["number"])
+            text(left, top+48, f"m. {label}  |  quarter = {60e6/us:.1f}", 9)
             for pi, part in enumerate(parts):
                 bottom = top-pi*66 if full else top
                 head = left-40
