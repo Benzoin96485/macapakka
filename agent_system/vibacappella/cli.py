@@ -159,6 +159,15 @@ def main(argv=None):
     p.add_argument("candidate", type=Path)
     p.add_argument("reference", type=Path)
     p.add_argument("output", type=Path)
+    p = sub.add_parser("assess", help="Compare frozen runs, an aligned melody reference and the artist's score")
+    p.add_argument("previous", type=Path)
+    p.add_argument("candidate", type=Path)
+    p.add_argument("output", type=Path)
+    p.add_argument("--reference", type=Path, help="Held-out phrases aligned to original recording seconds")
+    p.add_argument("--artist", type=Path, help="Artist's partwise MusicXML for a separate notation inventory")
+    p.add_argument("--artist-part", help="Monophonic part name or ID for full written solo pitch-order comparison")
+    p.add_argument("--listen", nargs=2, type=float, metavar=("START", "END"),
+                   help="Render previous then candidate on recording time to a sibling MP3")
     p = sub.add_parser("accept-source", help="Create revised evidence from audibly identified phrase candidates")
     p.add_argument("run_dir")
     p.add_argument("selections", type=Path)
@@ -204,6 +213,20 @@ def main(argv=None):
                     form=form_for_run(store,evidence,size)
                 store.write("form.json",form)
                 print(store.path("form.json"))
+        elif args.command == "assess":
+            from .assessment import assess, comparison_audio
+            if args.output.exists():
+                raise ValueError("Choose a new evaluation output file")
+            result = assess(args.previous, args.candidate, args.reference, args.artist, args.artist_part)
+            if args.listen:
+                mp3 = args.output.with_suffix(".mp3")
+                if mp3 == args.output:
+                    raise ValueError("Choose a JSON output for the evaluation")
+                receipt = comparison_audio(args.previous,args.candidate,*args.listen,mp3)
+                result["listening"] = dict(order=["previous","candidate"], recording_seconds=args.listen,
+                                           file=mp3.name, **receipt)
+            write_json(args.output, result)
+            print(args.output)
         elif args.command == "compare-melody":
             from .melody_evaluation import compare_melodies
             result = compare_melodies(read_json(args.baseline), read_json(args.candidate), read_json(args.reference))

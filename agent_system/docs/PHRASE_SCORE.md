@@ -1,6 +1,6 @@
 # Composing with phrase scores
 
-A recording run starts with a form and a small library of recurring motives. The composer sees the local key, meter, pickup length, chord changes, measured instrumental theme, sung pitches and rhythms, and drum accents in each phrase. It writes the Soprano, Alto, Tenor, Bass and VP parts in consecutive two-phrase windows. Lead and identified flute are carried from the recording. Each musician can see the rests, ties, attacks and phrase endings in their part.
+With `arrangement.engine = "composer"`, a recording run starts with a form and a small library of recurring motives. The composer sees the local key, meter, pickup length, chord changes, measured instrumental theme, sung pitches and rhythms, and drum accents in each phrase. It writes the Soprano, Alto, Tenor, Bass and VP parts in consecutive two-phrase windows. Lead and identified flute are carried from the recording. Each musician can see the rests, ties, attacks and phrase endings in their part.
 
 ## What the model can write
 
@@ -42,7 +42,7 @@ The command saves its answer, conversation and provider-reported cost in a separ
 
 ## Running and cost
 
-Fresh audio analyses use `arrangement.engine = "composer"`. Set it to `"ensemble"` to run the earlier casting engine. Existing runs retain their recorded format. The configured Prime default is GLM-5.4 with low reasoning effort. A different model can be selected for one run. Each inference response writes its reported usage and cost to the run’s `events.jsonl`. Matching validated model responses are cached. After generation, `python -m vibacappella export RUN_DIR` engraves and renders the frozen score locally.
+Select `arrangement.engine = "composer"` for this historical workflow. Fresh runs default to the [recording reduction](RECORDING_REDUCTION.md). Set it to `"ensemble"` to run the earlier casting engine. Existing runs retain their recorded format. The configured Prime default is GLM-5.4 with low reasoning effort. A different model can be selected for one run. Each inference response writes its reported usage and cost to the run’s `events.jsonl`. Matching validated model responses are cached. After generation, `python -m vibacappella export RUN_DIR` engraves and renders the frozen score locally.
 
 ## Design references
 

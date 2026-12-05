@@ -214,7 +214,13 @@ def main():
     if info.duration > ac["max_audio_seconds"]:
         raise ValueError("Audio exceeds configured maximum duration")
     alerts = []
-    if ac["separation"] == "demucs":
+    if ac["separation"] == "paired":
+        from .recording_tools import installed_roformer
+        from .separation_views import recording_views
+        settings = dict(ac)
+        installed_roformer(settings)
+        recording_views(inp, store.path("work/roformer"), settings)
+    if ac["separation"] in ("demucs", "paired"):
         command([sys.executable, "-m", "demucs", "-n", ac["demucs_model"], "-d", ac["device"],
                  "--float32", "--out", store.path("work/separated"), inp],
                 store.path("logs/demucs.log"), ac["timeout_seconds"])
@@ -288,6 +294,8 @@ def main():
     analyze_ensemble(e, inp, key_marks)
     if cfg["arrangement"].get("engine") == "composer":
         e["composition_format"] = "phrase-score/1"
+    elif cfg["arrangement"].get("engine") == "reduction":
+        e["composition_format"] = "recording-reduction/1"
     e["provenance"]["analysis_code"] = {name:sha256(Path(__file__).with_name(name+".py")) for name in (
         "audio_worker","performance_clock","recording_harmony","recording_sections","acoustic_attacks",
         "foreground","melody_features","instrument_tags","game","ensemble_harmony","ensemble_phrases")}

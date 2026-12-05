@@ -1,0 +1,122 @@
+"""Render synchronized, equal-gain alternatives for the local rehearsal page."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .export import midi, musicxml
+from .music import PARTS, playback_seconds
+from .reduction import TAKES, Reduction
+from .storage import command, digest, write_json
+
+
+def render_auditions(store, root, cfg):
+    import numpy as np
+    import soundfile as sf
+
+    from .render import MIX_GAINS, sample_stem
+
+    evidence = store.read("evidence.json")
+    spec = store.read("agent/reduction/spec.json")
+    auditions = store.read("agent/reduction/auditions.json")
+    generation = store.read("generation.json")
+    if spec != generation["section_plan"] or digest(auditions) != generation["auditions_digest"]:
+        raise ValueError("Rehearsal choices differ from the frozen performances")
+    reduction = Reduction(evidence, cfg["arrangement"]["max_phrase_seconds"], spec["whistle_min_confidence"])
+    rc = cfg["render"]
+    sr = rc["sample_rate"]
+    dest = root / "auditions"
+    dest.mkdir()
+    bank = None
+    if rc["audio_backend"] == "samples":
+        from .samples import SampleBank
+        bank = SampleBank(Path(rc["soundfont"]))
+    files = {}
+    peak = 0.0
+    with TemporaryDirectory(dir=dest) as temp:
+        for take in TAKES:
+            choices = []
+            for row, chosen in zip(auditions["phrases"], spec["phrases"], strict=True):
+                name = row["equivalent"].get(take, take)
+                choices.append(dict(chosen, take=take, performance_digest=row["takes"][name]["performance_digest"]))
+            score = reduction.score(dict(spec, phrases=choices), cfg["arrangement"]["title"])
+            raw = Path(temp) / (take + ".wav")
+            if bank is not None:
+                frames = round((score["playback_timing"]["anchors"][-1]["seconds"] + 2.5) * sr)
+                mix = np.zeros((frames, 2), np.float32)
+                for p in PARTS:
+                    mix += sample_stem(score, p, bank, 0, frames, sr) * MIX_GAINS[p]
+                sf.write(raw, mix, sr, subtype="FLOAT")
+                peak = max(peak, float(np.max(np.abs(mix))))
+                del mix
+            else:
+                if rc["audio_backend"] == "fluidsynth":
+                    source = Path(temp) / (take + ".mid")
+                    midi(score, source)
+                    args = [rc["fluidsynth"], "-ni", "-r", str(sr), "-F", raw, rc["soundfont"], source]
+                else:
+                    source = Path(temp) / (take + ".musicxml")
+                    musicxml(score, source)
+                    args = [rc["musescore"], "-o", raw, source]
+                command(args, root / "logs" / (take + "-audition.log"), rc["timeout_seconds"])
+                with sf.SoundFile(raw) as audio:
+                    peak = max(peak, max((float(np.max(np.abs(x))) for x in audio.blocks(65536)), default=0.0))
+        gain = 0.9 / peak if peak else 1.0
+        for take in TAKES:
+            target = dest / (take + (".mp3" if rc["mp3"] else ".wav"))
+            command([rc["ffmpeg"], "-v", "error", "-nostdin", "-i", Path(temp) / (take + ".wav"),
+                     "-af", f"volume={gain:.9g}", "-c:a", "libmp3lame" if rc["mp3"] else "pcm_s24le",
+                     *(["-b:a", "192k"] if rc["mp3"] else []), target],
+                    root / "logs" / (take + "-encode.log"), rc["timeout_seconds"])
+            files[take] = target.name
+    markers = []
+    for choice in spec["phrases"]:
+        first, last = choice["bars"]
+        bar = score["bars"][last - 1]
+        markers.append(dict(bars=[first,last], selected=choice["take"],
+                            start=playback_seconds(score, score["bars"][first - 1]["start_tick"]),
+                            end=playback_seconds(score, bar["start_tick"] + bar["duration_ticks"])))
+    write_json(dest / "listening.json", dict(files=files, phrases=markers, common_gain=gain,
+               soundfont_sha256=bank.hash if bank else None, spec_digest=digest(spec), human_listening_review=False))
+
+
+def controls(root):
+    import json
+    from html import escape
+    receipt = root / "auditions" / "listening.json"
+    if not receipt.is_file():
+        return ""
+    data = json.loads(receipt.read_text())
+    labels = {"outline":"疏编", "chorale":"持续和声", "answer":"应答"}
+    options = "".join(f'<option value="{n}" data-start="{r["start"]:.6f}" data-end="{r["end"]:.6f}" '
+                      f'data-choice="{r["selected"]}">第 {r["bars"][0]}–{r["bars"][1]} 小节 · 选用{labels[r["selected"]]}</option>'
+                      for n,r in enumerate(data["phrases"]))
+    takes = "".join(f'<option value="{escape(take)}" data-file="auditions/{escape(name)}">{labels[take]}</option>'
+                    for take,name in data["files"].items())
+    return f"""<section><h2>逐句对听</h2>
+<label>乐句 <select id="phrase">{options}</select></label>
+<label>配法 <select id="take">{takes}</select></label>
+<button id="replay" type="button">从句首听</button> <audio controls preload="none" id="audition"></audio>
+<p><a href="arrangement-spec.json">编曲选择与理由</a> · <a href="phrase-auditions.json">实谱测量</a></p></section>
+<script>
+(() => {{
+  const phrase = document.getElementById("phrase"), take = document.getElementById("take");
+  const player = document.getElementById("audition");
+  const marker = () => phrase.selectedOptions[0].dataset;
+  function cue(time, play) {{
+    const file = take.selectedOptions[0].dataset.file;
+    const seek = () => {{ player.currentTime = time; if (play) player.play().catch(() => {{}}); }};
+    player.onloadedmetadata = null;
+    if (player.getAttribute("src") === file && player.readyState >= 1) seek();
+    else {{ player.onloadedmetadata = seek; player.src = file; }}
+  }}
+  phrase.onchange = () => {{ take.value = marker().choice; cue(+marker().start, true); }};
+  take.onchange = () => {{
+    const t = player.currentTime;
+    cue(t >= +marker().start && t < +marker().end ? t : +marker().start, true);
+  }};
+  document.getElementById("replay").onclick = () => cue(+marker().start, true);
+  player.ontimeupdate = () => {{ if (player.currentTime >= +marker().end) player.pause(); }};
+  take.value = marker().choice;
+  player.src = take.selectedOptions[0].dataset.file;
+}})();
+</script>"""

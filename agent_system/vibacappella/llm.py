@@ -21,6 +21,17 @@ ERROR_HINTS = {
 }
 
 
+def provider_receipt(store):
+    path = store.path("events.jsonl")
+    rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    replies = [r for r in rows if r["event"] in ("llm_response", "llm_incomplete_response")]
+    costs = [float(r["cost_usd"]) for r in replies if r.get("cost_usd") is not None]
+    budget = store.read("budget.json") if store.path("budget.json").is_file() else {}
+    return dict(requests=budget.get("calls", len(replies)), responses=len(replies),
+                reported_tokens=sum((r.get("usage") or {}).get("total_tokens", 0) for r in replies),
+                cost_reports=len(costs), reported_cost_usd=round(sum(costs), 8) if costs else None)
+
+
 def http_diagnosis(exc):
     """Keep known machine-readable codes, never an arbitrary error message or echoed prompt."""
     try:

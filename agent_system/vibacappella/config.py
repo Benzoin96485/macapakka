@@ -27,7 +27,7 @@ DEFAULTS = {
                  "timeout_seconds": 7200, "max_audio_seconds": 1200},
     "arrangement": {"title": "A cappella arrangement", "window_bars": 8,
                     "max_phrase_seconds": 10.0, "whistle_min_confidence": 0.8,
-                    "preserve_harmony": True, "engine": "composer"},
+                    "preserve_harmony": True, "engine": "reduction"},
     "render": {"python": sys.executable, "audio_backend": "samples",
                "soundfont": "", "musescore": "", "fluidsynth": "fluidsynth",
                "ffmpeg": "ffmpeg", "ffprobe": "ffprobe", "pdf_backend": "musescore",
@@ -56,16 +56,20 @@ def load_config(path=None):
         raise ValueError("Choose a supported llm.reasoning_effort or leave it empty for the provider default")
     if not 1 <= cfg["arrangement"]["window_bars"] <= 8:
         raise ValueError("window_bars must be 1..8")
-    if cfg["arrangement"]["engine"] not in ("composer", "ensemble"):
-        raise ValueError("arrangement.engine must be composer or ensemble")
+    if cfg["arrangement"]["engine"] not in ("reduction", "composer", "ensemble"):
+        raise ValueError("arrangement.engine must be reduction, composer or ensemble")
     if cfg["render"]["audio_backend"] not in ("samples", "musescore", "fluidsynth"):
         raise ValueError("audio_backend must be samples, musescore or fluidsynth")
     if cfg["render"]["pdf_backend"] not in ("musescore", "proof"):
         raise ValueError("pdf_backend must be musescore or proof")
     if cfg["analysis"]["chord_backend"] not in ("auto", "spectral", "madmom"):
         raise ValueError("chord_backend must be auto, spectral or madmom")
-    if cfg["analysis"]["separation"] not in ("demucs", "provided", "none"):
-        raise ValueError("separation must be demucs, provided or none")
+    if cfg["analysis"]["separation"] not in ("paired", "demucs", "provided", "none"):
+        raise ValueError("separation must be paired, demucs, provided or none")
+    if cfg["analysis"]["separation"] == "paired" and any(cfg["analysis"][k] for k in (
+        "stems_dir", "alternate_vocal_stem", "accompaniment_stem"
+    )):
+        raise ValueError("Paired separation derives both views from the input recording")
     if not cfg["arrangement"]["preserve_harmony"]:
         raise ValueError("This workflow preserves reference harmony; reharmonization is not supported")
     for key in ("max_output_tokens", "max_total_tokens", "max_calls", "max_turns_per_window", "timeout_seconds"):

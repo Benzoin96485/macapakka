@@ -431,6 +431,12 @@ def export_bundle(store, cfg):
     write_json(root/"score.json", score)
     if generation:
         write_json(root/"generation.json", generation)
+        if "auditions_digest" in generation:
+            auditions = store.read("agent/reduction/auditions.json")
+            if digest(auditions) != generation["auditions_digest"]:
+                raise ValueError("The saved auditions differ from the performances used in selection")
+            write_json(root/"phrase-auditions.json", auditions)
+            write_json(root/"arrangement-spec.json", generation["section_plan"])
     errors = []
     for label, parts in [("Full_Score", PARTS)]+[(p, [p]) for p in PARTS]:
         xp, mp = root/"scores"/(label+".musicxml"), root/"midi"/(label+".mid")

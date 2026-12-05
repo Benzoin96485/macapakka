@@ -2,9 +2,9 @@
 
 Generate **Lead + SATB + VP + Whistle** full scores, individual parts, and rehearsal tracks from recordings using local music-analysis tools and an API LLM. The reusable source is independent of EYKM's form, key, and 3/4 meter; historical fixed chord tables are not used as a general arranger.
 
-New recordings use the [phrase-score composer](docs/PHRASE_SCORE.md). The model writes recurring motifs, voice entries, answers, bass and beatbox parts, then compares two compiled takes. A separate rehearsal clock lets the opening and ending breathe. Pitched voices use acoustic grand piano throughout. The earlier [ensemble arranger](docs/ENSEMBLE_ARRANGER.md) is available through `arrangement.engine = "ensemble"`.
+New recordings use the [recording reduction](docs/RECORDING_REDUCTION.md). The generator casts an exposed theme, writes contrasting accompaniments and checks the finished notes. The director ranks the playable choices for every phrase. The rehearsal page plays the alternatives on a common clock and gain. Lead and SATB use acoustic grand piano, whistle uses flute and VP uses percussion.
 
-The composer can check a pitch on two vocal stems, rerun transcription on a short passage or inspect the notes sounding together in a draft. The `ask-recording` command makes the same tools available for questions about a saved arrangement. [Recording tools and usage](docs/PHRASE_SCORE.md#optional-recording-and-score-tools)
+For an earlier session, `arrangement.engine = "composer"` selects the [authored phrase score](docs/PHRASE_SCORE.md) and `"ensemble"` selects the [ensemble arranger](docs/ENSEMBLE_ARRANGER.md). The `ask-recording` command can probe the recording behind a saved score.
 
 This is a runnable **0.1 engineering release** with an end-to-end offline example and automated tests. Musical decisions from a live LLM require provider-specific verification and human review. Delivery status is `exported_draft_needs_review`; passing structural checks does not establish human listening approval.
 
@@ -28,23 +28,22 @@ Historical source is archived under [`../legacy/`](../legacy/README.md). Earlier
 
 ## Workflow
 
-For a new recording, `run` estimates the bar grid and its pickup, the local tempo, accompaniment harmony, exposed instrumental phrases, vocal layers and recurring drum accents. The arranging model receives section summaries and chooses singers, accompaniment roles, bass movement and percussion activity. The shared generator starts with seven empty staves. It keeps the source and timing of each inferred melodic attack and voices the accompaniment against that melody. The full mix, MusicXML and MIDI share the resulting score. `generation.json` records the source, model, section plan, code fingerprints and score digest. Older saved evidence and review sessions retain their existing tool-based workflow.
+For a new recording, `run` estimates the bar grid and its pickup, the local tempo, accompaniment harmony, exposed instrumental phrases, vocal layers and recurring drum accents. The arranging model receives the whole form and measurements of the compiled accompaniments. It ranks the distinct performances in each phrase. The shared generator starts with seven empty staves. It keeps the source and timing of each inferred melodic attack and voices the accompaniment against that melody. The full mix, MusicXML and MIDI share the resulting score. `generation.json` records the source, model, section plan, code fingerprints and score digest. Older saved evidence and review sessions retain their existing tool-based workflow.
 
 Install the `beats` extra in the analysis environment to use the beat and downbeat model. `analysis.beat_model` defaults to `auto`. A named checkpoint such as `final0` requests that model explicitly. The librosa fallback also estimates an anacrusis and follows local beat spacing. For sustained wordless singing, the optional `word-activity` extra and `analysis.word_activity_model` enable local recognition on the vocal stem. The arrangement uses temporal evidence for words and vowels to decide who carries a phrase. Lyrics require a separate verified source. [Beat This!](https://github.com/CPJKU/beat_this) · [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
 
 ```mermaid
 flowchart TD
     A["Recording and local analysis"] --> B["Timed evidence with provenance"]
-    B --> C["Arrangement agent chooses roles by section"]
-    B --> D["Realize seven staves from an empty score"]
-    C --> D
+    B --> C["Compile and measure three accompaniments per phrase"]
+    C --> D["Director ranks takes and resolves phrase transitions"]
     D --> E["Validate source, notation and exact score replay"]
     E --> F["Full score, parts and rehearsal audio"]
 ```
 
 1. **Prepare:** snapshot and hash the input; normalize to WAV through FFmpeg; run six-stem Demucs or supply stems with matching start times and durations.
 2. **Analyze:** collect Basic Pitch candidates, optional GAME lead transcription, timing/tempo mappings, half-bar harmony candidates, and band-based drum onsets. Preserve uncertainty.
-3. **Arrange.** For a new recording, the model chooses a cast and texture for each detected section. The generator realizes the seven staves from the analysis and this plan. In the older window-based mode for saved evidence, the model can use the bar-level arrangement tools.
+3. **Arrange.** The director compares the sounding parts for each phrase. A whole-song search weighs these preferences against foreground clearance and leaps between consecutive phrases. In the older window-based mode for saved evidence, the model can use the bar-level arrangement tools.
 4. **Review.** Validate the full score against its recording evidence and replay it from the saved section plan. Compare a frozen draft with an artist's score or an earlier version for evaluation. A correction to a release goes through the shared generator and a new export. The older window-based mode also supports a separate model review.
 5. **Export:** MusicXML, MIDI, and PDF for the full score and seven parts; full mix, seven isolated tracks, seven part-emphasized practice mixes, no-lead accompaniment, and local `review.html`.
 6. **Check:** notation/audio consistency, defining chord tones, inversions, ranges, provenance, ties, monophonic overlap, voice crossing, and breathing. The arranger and reviewer also see per-bar attack rates, short runs, quick repeats and leaps, and beats where several backing singers move together.
@@ -216,7 +215,7 @@ pitch errors of at least four semitones at matched onsets. A reference can speci
 split name with `selection_split`. This comparison runs after inference.
 - GAME has a separate adapter. Default Basic Pitch lead/backing separation produces candidates; polyphonic leakage, harmonics, and vibrato can cause errors. Genuine polyphonic backing transcription needs review.
 - The automatic clock infers the prevailing meter from downbeat spacing. Specify a compound meter when its notated denominator matters. Local rubato, rests under fermatas and meter changes remain sources of uncertainty.
-- For a reviewed rubato performance, set `analysis.timing_file` to the recording-bound JSON map with `audio_sha256`, `timing.anchors` and `bars`. Anchors can fall inside a beat. A short first measure represents a pickup, and the last anchor marks the musical release.
+- For legacy engines replaying a reviewed rubato performance, set `analysis.timing_file` to the recording-bound JSON map with `audio_sha256`, `timing.anchors` and `bars`. Anchors can fall inside a beat. A short first measure represents a pickup, and the last anchor marks the musical release.
 - The historical EYKM recording-aligned experiment used the first GLM-5.4 run and recording-specific timing and notes. Its listening copies are under `../outputs/EYKM_Prime_GLM54_Retracked/`. For new releases use the ordinary `run` command on the original audio and reserve previous scores for evaluation.
 - Editing uses a sixteenth-note grid. Triplets, subtle swing, complex slurs, and full lyric ASR/forced alignment are not implemented. Supplied syllables are retained; missing original lyrics are not fabricated.
 - Distributing piano texture among three singers requires selection. Tools provide an editable draft; melodic contour, breathing, timbre, and section development need rehearsal checks.
@@ -229,6 +228,8 @@ split name with `selection_split`. This comparison runs after inference.
 | `cli.py`, `storage.py`, `config.py` | Commands, state, locks, checkpoints, configuration, and controlled subprocesses |
 | `analysis.py`, `audio_worker.py`, `game.py` | Separation, transcription, timing, harmony, and rhythm evidence |
 | `llm.py`, `agent.py` | API transport, budgets, tool schemas, arrangement and review loops |
+| `reduction.py`, `conductor.py` | Source-led phrase compilation, measured takes and whole-song selection |
+| `rehearsal_auditions.py`, `assessment.py` | Synchronized listening and post-freeze comparisons |
 | `music.py`, `arrange.py`, `phrasing.py` | Event model, phrase roles, instrumental contour selection, and vocal voicing |
 | `validate.py`, `workload.py` | Musical constraints and rehearsal diagnostics measured at the source tempo |
 | `export.py`, `render.py`, `samples.py`, `proof.py` | MusicXML/MIDI/PDF, sampled and external audio engines, event comparisons |

@@ -18,7 +18,7 @@ from .music import (
     tick_to_seconds,
 )
 from .phrasing import UPPER
-from .storage import digest
+from .storage import digest, sha256
 from .validate import validate
 
 
@@ -277,6 +277,9 @@ def release_breaths(s, max_seconds):
 
 
 def realize(e, plan, title, max_phrase_seconds=10):
+    if isinstance(plan, dict) and plan.get("format") == "recording-reduction/1":
+        from .reduction import Reduction
+        return Reduction(e, max_phrase_seconds, plan["whistle_min_confidence"]).score(plan, title)
     if isinstance(plan, dict) and plan.get("format") == "phrase-score/1":
         from .phrase_score import realize_composition
         return realize_composition(e, plan, title, max_phrase_seconds)
@@ -341,7 +344,21 @@ def run_recording_arranger(client, store, cfg, e):
 
     store.write("form.json", form_for_run(store, e, cfg["arrangement"]["window_bars"]))
     tool_usage = {}
-    if e.get("composition_format") == "phrase-score/1":
+    reduction = e.get("composition_format") == "recording-reduction/1"
+    if reduction:
+        from .conductor import plan_reduction
+        plan = plan_reduction(client, store, e, cfg["arrangement"]["max_phrase_seconds"],
+                              cfg["arrangement"]["whistle_min_confidence"])
+        tool_usage["auditions_digest"] = digest(store.read("agent/reduction/auditions.json"))
+        tool_usage["input_lineage"] = {
+            "separation": cfg["analysis"]["separation"],
+            "supplied_audio_views": {k: cfg["analysis"][k] for k in
+                                     ("stems_dir", "alternate_vocal_stem", "accompaniment_stem") if cfg["analysis"].get(k)},
+            "decoded_pcm_sha256": sha256(store.path("work/input.wav")),
+        }
+        if cfg["analysis"]["separation"] == "paired":
+            tool_usage["input_lineage"]["second_separator"] = store.read("work/roformer/views.json")
+    elif e.get("composition_format") == "phrase-score/1":
         from .composition import compose_plan
 
         plan = compose_plan(
@@ -351,7 +368,8 @@ def run_recording_arranger(client, store, cfg, e):
     else:
         plan = request_plan(client, store, e)
     score = realize(e, plan, cfg["arrangement"]["title"], cfg["arrangement"]["max_phrase_seconds"])
-    report = validate(score, e, max_phrase_seconds=cfg["arrangement"]["max_phrase_seconds"])
+    report = validate(score, e, max_phrase_seconds=cfg["arrangement"]["max_phrase_seconds"],
+                      whistle_min_confidence=cfg["arrangement"].get("whistle_min_confidence", 0.8))
     store.write("validation.json", report)
     if report["errors"]:
         raise ValueError(f"Recording arrangement failed validation: {report['errors'][:5]}")
@@ -362,14 +380,15 @@ def run_recording_arranger(client, store, cfg, e):
     store.write("score.json", score)
     from pathlib import Path
 
-    from .storage import sha256
+    from .llm import provider_receipt
 
     code = {
         name: sha256(Path(__file__).with_name(name + ".py"))
         for name in (
             "recording_arranger",
             "ensemble_score",
-            *(("composition", "phrase_score", "rehearsal_clock", "recording_tools", "probe_worker", "tool_dialogue") if isinstance(plan,dict) else ()),
+            *(("reduction", "conductor", "tool_dialogue") if reduction else
+              ("composition", "phrase_score", "rehearsal_clock", "recording_tools", "probe_worker", "tool_dialogue") if isinstance(plan,dict) else ()),
             "agent",
             "arrange",
             "figures",
@@ -392,10 +411,12 @@ def run_recording_arranger(client, store, cfg, e):
             reference_score_inputs=[],
             timing_input=cfg["analysis"].get("timing_file") or "recording",
             stems=e["provenance"]["stems"],
-            source="recording analysis and authored phrase score" if isinstance(plan,dict) else "recording analysis and section plan",
+            source=("recording reduction and ranked phrase performances" if reduction else
+                    "recording analysis and authored phrase score" if isinstance(plan,dict) else "recording analysis and section plan"),
             analysis_code=e["provenance"].get("analysis_code", {}),
             arrangement_code=code,
             staff_attacks={p: len(sound_events(score, p)) for p in PARTS},
+            provider_usage=provider_receipt(store),
             **tool_usage,
         ),
     )

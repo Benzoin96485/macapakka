@@ -35,24 +35,30 @@ def sample_stem(score, part, bank, origin, length, sr):
 
 
 def compare_bars(original, revised, cfg, start, end, output, revised_output=None):
+    if (not 1<=start<=end<=len(original["bars"]) or
+            any(original[k]!=revised[k] for k in ("source_sha256","bars","timing"))):
+        raise ValueError("Choose an excerpt from two scores on the same recording clock")
+    windows = []
+    for score in (original, revised):
+        first, last = score["bars"][start-1], score["bars"][end-1]
+        windows.append((playback_seconds(score, first["start_tick"]),
+                        playback_seconds(score, last["start_tick"] + last["duration_ticks"])))
+    return dict(bars=[start, end], **render_comparison((original, revised), cfg, windows, output, revised_output))
+
+
+def render_comparison(scores, cfg, windows, output, revised_output=None):
     from contextlib import ExitStack
     import os
     import numpy as np
     import subprocess
     import tempfile
     from .samples import SampleBank, SR
-    if (not 1<=start<=end<=len(original["bars"]) or
-            any(original[k]!=revised[k] for k in ("source_sha256","bars","timing"))):
-        raise ValueError("Choose an excerpt from two scores on the same recording clock")
     outputs = [output] if revised_output is None else [output, revised_output]
     if len({p.resolve() for p in outputs}) != len(outputs) or any(p.exists() for p in outputs):
         raise ValueError("Choose distinct, new excerpt output files")
     bank = SampleBank(Path(cfg["render"]["soundfont"]))
     pair = []
-    for score in (original, revised):
-        a = playback_seconds(score, score["bars"][start-1]["start_tick"])
-        last = score["bars"][end-1]
-        b = playback_seconds(score, last["start_tick"]+last["duration_ticks"])
+    for score, (a, b) in zip(scores, windows, strict=True):
         length = round((b-a)*SR)
         mix = sum(sample_stem(score,p,bank,a,length,SR)*MIX_GAINS[p] for p in PARTS)
         mix[-min(256,length):] *= np.linspace(1,0,min(256,length))[:,None]
@@ -79,7 +85,7 @@ def compare_bars(original, revised, cfg, start, end, output, revised_output=None
                 os.link(encoded, target)
                 rollback.callback(target.unlink)
             rollback.pop_all()
-    return dict(bars=[start,end],one_pass_seconds=len(pair[0])/SR, revised_pass_seconds=len(pair[1])/SR,gap_seconds=.8,gain=gain)
+    return dict(one_pass_seconds=len(pair[0])/SR, revised_pass_seconds=len(pair[1])/SR,gap_seconds=.8,gain=gain)
 
 
 def render_audio(score, root, cfg):
@@ -168,6 +174,9 @@ def main():
     root = store.path(sys.argv[2])
     score, cfg = store.read("score.json"), store.read("config.json")
     render_audio(score, root, cfg)
+    if score.get("composition_format") == "recording-reduction/1":
+        from .rehearsal_auditions import render_auditions
+        render_auditions(store, root, cfg)
     printed_parts = list(PARTS)
     if cfg["render"]["pdf_backend"] == "musescore":
         binary = cfg["render"]["musescore"]

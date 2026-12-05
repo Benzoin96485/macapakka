@@ -1,6 +1,6 @@
 # macapakka
 
-An agent system that turns local audio evidence into a cappella arrangement drafts, using Prime Inference for arrangement and review tool calls.
+Generate a seven-part a cappella score and rehearsal audio from a recording. The default arranger preserves the exposed theme, compiles alternative accompaniments for every phrase, and uses Prime to rank the resulting performances. The local rehearsal page lets singers compare the options at the same point in the music. [Design, commands and evaluation](agent_system/docs/RECORDING_REDUCTION.md)
 
 ## Development entry points
 
@@ -28,4 +28,4 @@ Install audio analysis, rendering, and font dependencies as described in the sys
 
 Copy `agent_system/secrets/prime.env.example` to `prime.env` in the same directory and set `PRIME_API_KEY`. Edit an existing file directly. Optional `PRIME_MODEL` and `PRIME_TEAM_ID` values select the model and billing team. Environment variables override file values.
 
-Actual credentials, environment files, recordings, run directories, experimental results, models, and local dependencies are excluded from version control. The example model is `z-ai/glm-5.3`; consult the Prime model catalog for availability and tool capabilities. Generated arrangements require human listening review.
+Actual credentials, environment files, recordings, run directories, experimental results, models, and local dependencies are excluded from version control. The example model is `z-ai/glm-5.4`; consult the Prime model catalog for availability and tool capabilities. Generated arrangements require human listening review.

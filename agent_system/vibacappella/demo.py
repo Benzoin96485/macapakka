@@ -89,6 +89,7 @@ def demo(cfg, run_dir):
         path = Path(tmp)/"evidence.json"
         write_json(path, evidence)
         cfg["arrangement"]["title"] = "Vibacappella - Offline Integration Demo"
+        cfg["arrangement"]["engine"] = "ensemble"
         store = create_run(audio, cfg, run_dir)
         store.log("demo", provider="scripted", transcription="fixture_ground_truth", real_llm=False)
         execute(store, cfg, path, client=ScriptedClient())

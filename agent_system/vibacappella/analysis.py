@@ -15,9 +15,13 @@ def recording_paths(store, analysis, require_stems=False):
     if mode == "provided":
         files = Path(analysis["stems_dir"]).expanduser().glob("*.wav") if analysis.get("stems_dir") else ()
         paths = {p.stem: p.resolve() for p in files if p.stem in STEM_NAMES}
-    elif mode == "demucs":
+    elif mode in ("demucs", "paired"):
         folder = store.path("work/separated") / analysis["demucs_model"] / "input"
         paths = {p.stem: p for p in folder.glob("*.wav")}
+        if mode == "paired" and "vocals" in paths:
+            paths["vocals_alt"] = paths["vocals"]
+            for name in ("vocals", "accompaniment"):
+                paths[name] = store.path("work/roformer") / (name + ".wav")
     else:
         paths = {"mix": store.path("work/input.wav")}
     if require_stems and not paths:
@@ -43,9 +47,13 @@ def prepare(store, cfg, evidence_file=None):
         e = check_evidence(read_json(evidence_file))
         if e["audio_sha256"] != state["input_sha256"]:
             raise ValueError("Imported evidence hash does not match this audio")
+        if cfg["arrangement"].get("engine") == "reduction":
+            raise ValueError("The reduction engine analyzes the original recording. Use a saved legacy engine for imported tables.")
         store.write("evidence.json", e)
         store.log("import_evidence", sha256=sha256(evidence_file))
         return e
+    if cfg["arrangement"].get("engine") == "reduction" and cfg["analysis"].get("timing_file"):
+        raise ValueError("The reduction engine measures its bar grid from the recording")
     command([cfg["render"]["ffmpeg"], "-nostdin", "-v", "error", "-y", "-i", original,
              "-ar", "44100", "-ac", "2", "-c:a", "pcm_f32le", store.path("work/input.wav")],
             store.path("logs/ingest.log"), cfg["analysis"]["timeout_seconds"], secret_env_names=[cfg["llm"]["api_key_env"]])

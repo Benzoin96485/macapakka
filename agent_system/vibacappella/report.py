@@ -10,6 +10,7 @@ from .acoustic_attacks import observations_for
 
 
 def create_report(store, root):
+    from .rehearsal_auditions import controls
     score, evidence, validation = store.read("score.json"), store.read("evidence.json"), store.read("validation.json")
     render = json.loads((root/"audio_render.json").read_text())
     counts = Counter(ev["role"] for bars in score["score"].values() for bar in bars for ev in bar if ev["pitch"] is not None)
@@ -48,6 +49,7 @@ def create_report(store, root):
 <a href="scores/Full_Score.pdf">总谱 PDF</a> · <a href="scores/Full_Score.musicxml">可编辑总谱</a> · <a href="midi/Full_Score.mid">MIDI</a> · <a href="score.json">事件数据</a>
 <p><audio controls preload="none" src="audio/Full_Mix.{audio}"></audio> 全混音</p>
 <p><audio controls preload="none" src="audio/Without_Lead.{audio}"></audio> 去主唱</p></header>
+{controls(root)}
 <table><tr><th>声部</th><th>谱面</th><th>独听</th><th>突出声部练习</th></tr>{rows}</table>
 <h2>需要核对的证据</h2><ul>{warnings}</ul><details><summary>自动检查与 agent 审校记录</summary><pre>{escape(json.dumps(report, ensure_ascii=False, indent=2))}</pre></details>
 <p><a href="form.json">段落、旋律再现与待听证据</a> · <a href="playback.json">实际 MIDI 轨与音色</a> · <a href="manifest.json">文件校验单</a> · <a href="review.json">完整审校记录</a></p></html>'''

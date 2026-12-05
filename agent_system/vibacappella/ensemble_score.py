@@ -29,8 +29,8 @@ def event(pitch, role, velocity, syllable="", sources=(), confidence=0.5):
     return note(pitch, 0, GRID, role, sources, velocity, syllable, confidence)
 
 
-def source_lines(e, cells):
-    registrations = whistle_register(e["notes"])
+def source_lines(e, cells, whistle_min_confidence=0.8):
+    registrations = whistle_register(e["notes"], whistle_min_confidence)
     for a, b, n in sorted(source_spans(e), key=lambda row: (row[0], -row[2]["confidence"])):
         if n["role"] == "lead":
             part, p, role = "Lead", n["pitch"], "lead"

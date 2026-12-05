@@ -6,7 +6,30 @@ import tempfile
 from math import gcd
 from pathlib import Path
 
-from .storage import sha256, write_json
+from .storage import read_json, sha256, write_json
+
+
+def recording_views(source, output, settings):
+    """Reuse a completed pair only when the decoded recording, weights and files still match."""
+    keys = ("roformer_implementation", "roformer_config", "roformer_checkpoint")
+    if not all(settings.get(k) for k in keys):
+        raise ValueError("Paired separation needs the BS-RoFormer implementation, config and checkpoint")
+    implementation, config, checkpoint = (Path(settings[k]).expanduser() for k in keys)
+    if output.exists():
+        receipt = read_json(output / "views.json")
+        files = {"vocals", "accompaniment"}
+        if (receipt["source_sha256"] == sha256(source)
+                and receipt["config_sha256"] == sha256(config)
+                and receipt["checkpoint_sha256"] == sha256(checkpoint)
+                and receipt["implementation_sha256"] == sha256(implementation / "models/bs_roformer/bs_roformer.py")
+                and set(receipt["files"]) == files
+                and all(receipt["files"][k] == sha256(output / (k + ".wav")) for k in files)):
+            return
+        raise ValueError("Saved separation no longer matches the recording or models. Start a fresh run.")
+    runtime = implementation / "runtime"
+    if runtime.is_dir():
+        sys.path.insert(0, str(runtime))
+    separate(source, output, implementation, config, checkpoint, settings["device"])
 
 
 def separate(source, output, implementation, config_file, checkpoint, device):
