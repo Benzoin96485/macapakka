@@ -295,10 +295,13 @@ def main():
     if cfg["arrangement"].get("engine") == "composer":
         e["composition_format"] = "phrase-score/1"
     elif cfg["arrangement"].get("engine") == "reduction":
-        e["composition_format"] = "recording-reduction/1"
+        from .score_material import recording_material
+        e["score_material"] = recording_material(e, paths, inp)
+        e["composition_format"] = "recording-score/2"
     e["provenance"]["analysis_code"] = {name:sha256(Path(__file__).with_name(name+".py")) for name in (
         "audio_worker","performance_clock","recording_harmony","recording_sections","acoustic_attacks",
-        "foreground","melody_features","instrument_tags","game","ensemble_harmony","ensemble_phrases")}
+        "foreground","melody_features","instrument_tags","game","ensemble_harmony","ensemble_phrases",
+        *(("score_material", "registered_lines", "rehearsal_clock", "lead_audio", "lead_review", "probe_worker") if "score_material" in e else ()))}
     if not e["provenance"]["foreground"]["flute_regions"]:
         e["alerts"].append("No attributable flute passage. A supplied flute stem or the local AudioSet instrument model can identify whistle material.")
     check_evidence(e)

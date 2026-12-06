@@ -277,6 +277,9 @@ def release_breaths(s, max_seconds):
 
 
 def realize(e, plan, title, max_phrase_seconds=10):
+    if isinstance(plan, dict) and plan.get("format") == "recording-score/2":
+        from .vocal_score import realize_score
+        return realize_score(e, plan, title, max_phrase_seconds)
     if isinstance(plan, dict) and plan.get("format") == "recording-reduction/1":
         from .reduction import Reduction
         return Reduction(e, max_phrase_seconds, plan["whistle_min_confidence"],
@@ -346,7 +349,14 @@ def run_recording_arranger(client, store, cfg, e):
     store.write("form.json", form_for_run(store, e, cfg["arrangement"]["window_bars"]))
     tool_usage = {}
     reduction = e.get("composition_format") == "recording-reduction/1"
-    if reduction:
+    phrase_reading = e.get("composition_format") == "recording-score/2"
+    if phrase_reading:
+        from .phrase_director import direct
+        plan = direct(client, store, cfg, e)
+        tool_usage["phrase_review_digest"] = digest(store.read("agent/phrase-score/readback.json"))
+        tool_usage["input_lineage"] = {"separation": cfg["analysis"]["separation"],
+            "decoded_pcm_sha256": sha256(store.path("work/input.wav")), "audio_views": e["provenance"]["stems"]}
+    elif reduction:
         from .conductor import plan_reduction
         from .lead_review import audit_lead
         review = audit_lead(store, store, cfg, e, client)
@@ -392,7 +402,9 @@ def run_recording_arranger(client, store, cfg, e):
         for name in (
             "recording_arranger",
             "ensemble_score",
-            *(("reduction", "conductor", "tool_dialogue", "lead_review", "lead_audio", "probe_worker") if reduction else
+            *(("phrase_director", "vocal_score", "vocal_reading", "harmonic_reading", "rehearsal_clock", "score_material",
+               "recording_tools", "tool_dialogue", "lead_audio", "lead_review", "probe_worker", "phrase_audio", "registered_lines") if phrase_reading else
+              ("reduction", "conductor", "tool_dialogue", "lead_review", "lead_audio", "probe_worker") if reduction else
               ("composition", "phrase_score", "rehearsal_clock", "recording_tools", "probe_worker", "tool_dialogue") if isinstance(plan,dict) else ()),
             "agent",
             "arrange",
@@ -416,7 +428,8 @@ def run_recording_arranger(client, store, cfg, e):
             reference_score_inputs=[],
             timing_input=cfg["analysis"].get("timing_file") or "recording",
             stems=e["provenance"]["stems"],
-            source=("recording reduction and ranked phrase performances" if reduction else
+            source=("registered recording measurements, phrase transcription and readback of sounding voices" if phrase_reading else
+                    "recording reduction and ranked phrase performances" if reduction else
                     "recording analysis and authored phrase score" if isinstance(plan,dict) else "recording analysis and section plan"),
             analysis_code=e["provenance"].get("analysis_code", {}),
             arrangement_code=code,

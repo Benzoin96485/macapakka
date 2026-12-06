@@ -11,6 +11,15 @@ from .storage import digest
 def summary(name, args, result):
     if name == "inspect_lead_cases":
         detail = {"case_ids": result["case_ids"], "measurement_digest": digest(result["cases"])}
+    elif name == "inspect_passage":
+        detail = {
+            "bar": result["bar"],
+            "sixteenths": len(result["sixteenths"]),
+            "attacks": len(result["attacks"]),
+            "register_views": sorted(result.get("absolute_register_by_beat", {})),
+            "rehearsal_views": sorted(result.get("audible", {})),
+            "measurement_digest": digest(result),
+        }
     elif name == "check_note_pitch":
         detail = [
             {

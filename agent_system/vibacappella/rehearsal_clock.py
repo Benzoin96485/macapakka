@@ -6,6 +6,50 @@ from statistics import median
 from .music import TPQ, check_timing
 
 
+def notation_alignment(e):
+    """Fit beat phase inside measured barlines without following every microphone transient."""
+    from .music import tick_to_seconds
+    barlines = [bar["start_tick"] for bar in e["bars"]] + [e["timing"]["anchors"][-1]["tick"]]
+    times = [tick_to_seconds(e,t) for t in barlines]
+    periods = [(b-a)*TPQ/(y-x) for x,y,a,b in zip(barlines,barlines[1:],times,times[1:])]
+    fitted = times[:]
+    for j in range(2,len(times)-2):
+        local = periods[j-2:j+2]
+        pulse = median(local)
+        if max(local) < 1.24 * min(local):
+            predicted = (times[j-1] + (barlines[j]-barlines[j-1])*pulse/TPQ +
+                         times[j+1] - (barlines[j+1]-barlines[j])*pulse/TPQ)/2
+            fitted[j] += max(-.12*pulse, min(.12*pulse, .65*(predicted-times[j])))
+    alignment = {"anchors":[dict(tick=t, seconds=s) for t,s in zip(barlines,fitted)]}
+    check_timing(alignment,e["bars"],e["duration_seconds"])
+    return alignment
+
+
+def notation_view(e, alignment=None, *, preserve_vocal_attacks=None):
+    """Keep immutable detector timestamps and choose independently located onsets for notation."""
+    if e.get("is_notation_view"):
+        return e
+    alignment = alignment or e.get("score_material",{}).get("notation_timing",e["timing"])
+    if preserve_vocal_attacks is None:
+        preserve_vocal_attacks = e.get("score_material", {}).get("version", 1) >= 2
+    if preserve_vocal_attacks:
+        # A local attack estimate is offered for a specific vocal decision after independent review.
+        return dict(e, timing=alignment, notes=list(e["notes"]), is_notation_view=True)
+    rows = [dict(n) if n["role"] == "lead" else n for n in e["notes"]]
+    lead = sorted((n for n in rows if n["role"] == "lead"),key=lambda n:n["start"])
+    previous = None
+    for n in lead:
+        raw = n["start"]
+        observed = n.get("observed_start")
+        if n.get("onset_basis") == "detector and envelope" and observed is not None and abs(observed-raw) <= .095:
+            if (previous is None or observed > previous["start"]) and observed < n["end"]:
+                n["start"] = observed
+                if previous and abs(previous["end"]-raw) < .025:
+                    previous["end"] = observed
+        previous = n
+    return dict(e,timing=alignment,notes=rows,is_notation_view=True)
+
+
 def make_clock(e, scenes):
     anchors = e["timing"]["anchors"]
     ticks = [q["tick"] for q in anchors[:-1]]
@@ -78,3 +122,68 @@ def make_clock(e, scenes):
     result = {"anchors": clock}
     check_timing(result, bars, clock[-1]["seconds"])
     return result, printed
+
+
+
+def recording_clock(e):
+    """Estimate rehearsal tempi from several bars. Raw recording anchors remain available for alignment."""
+    from .music import tick_to_seconds
+
+    bars = e["bars"]
+    duration = [tick_to_seconds(e, b["start_tick"] + b["duration_ticks"]) - tick_to_seconds(e, b["start_tick"])
+                for b in bars]
+    rates = [60 * b["duration_ticks"] / (TPQ * d) for b, d in zip(bars, duration, strict=True)]
+    smoothed = [median(rates[max(0, i - 3):i + 4]) for i in range(len(bars))]
+    free = set()
+    for s in e["performance_sections"]:
+        lo, hi = s["bars"][0] - 1, s["bars"][1]
+        local = sorted(rates[lo:hi])
+        spread = local[round((len(local)-1)*.8)] / local[round((len(local)-1)*.2)]
+        if s["role"] == "instrumental" and spread > 1.16:
+            free.update(range(lo, hi))
+    changes = []
+    i = 0
+    while i < len(bars):
+        start = i
+        if i in free:
+            while i < len(bars) and i in free:
+                i += 1
+            region = rates[start:i]
+            center = median(region)
+            last = None
+            for j in range(start, i):
+                near = rates[max(start, j-1):min(i, j+2)]
+                target = .55 * median(near) + .30 * min(center * 1.5, rates[j]) + .15 * center
+                target = max(center * .55, min(center * 1.40, target))
+                if last is not None:
+                    target = max(last / 1.16, min(last * 1.16, target))
+                last = round(target, 1)
+                changes.append((bars[j]["start_tick"], last))
+        else:
+            center = smoothed[i]
+            i += 1
+            while i < len(bars) and i not in free:
+                if abs(smoothed[i] / center - 1) > .055:
+                    future = [v for k, v in enumerate(smoothed[i:i+3], i) if k not in free]
+                    if len(future) >= 2 and all((v / center - 1) * (smoothed[i] / center - 1) > .055**2 for v in future):
+                        break
+                i += 1
+            changes.append((bars[start]["start_tick"], round(median(rates[start:i]), 1)))
+    clock, marks = [], []
+    sec, prev_tick, prior = 0., 0, None
+    for tick, bpm in changes:
+        bpm = max(15., min(360., bpm))
+        if bpm == prior:
+            continue
+        if prior is not None:
+            sec += (tick - prev_tick) * 60 / (TPQ * prior)
+        clock.append(dict(tick=tick, seconds=sec))
+        if not marks or abs(bpm / marks[-1]["bpm"] - 1) > .055:
+            marks.append(dict(tick=tick, bpm=bpm))
+        prev_tick, prior = tick, bpm
+    end = bars[-1]["start_tick"] + bars[-1]["duration_ticks"]
+    sec += (end - prev_tick) * 60 / (TPQ * prior)
+    clock.append(dict(tick=end, seconds=sec))
+    result = {"anchors": clock}
+    check_timing(result, bars, sec)
+    return result, marks

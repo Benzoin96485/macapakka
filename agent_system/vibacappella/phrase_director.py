@@ -1,0 +1,631 @@
+"""Commission the full cast, transcribe each phrase, then read back and revise the sung score."""
+
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from copy import deepcopy
+
+from .agent import schema
+from .composition import INTEGER, STRING, array, choice, record
+from .harmonic_reading import FORMAT, check_reading, pedal_movements, rank_triads
+from .music import DRUMS, GRID, NAMES, PARTS, seconds_to_tick, singing_range
+from .recording_tools import RecordingTools
+from .rehearsal_clock import notation_view
+from .storage import command, digest, worker_env
+from .tool_dialogue import request
+from .vocal_reading import vocal_options
+from .vocal_score import UPPER, confirm_scene, realize_score
+
+HIT = record(at=INTEGER, kind=choice(*DRUMS))
+SCENE = record(
+    first=INTEGER,
+    top=choice(*UPPER),
+    inner=choice(*UPPER),
+    support=array(choice(*UPPER)),
+    texture=choice("held", "pulse", "lift"),
+    vp=array(HIT),
+    reason=STRING,
+)
+FIGURE = record(part=choice(*UPPER), notes=array(record(at=INTEGER, length=INTEGER, pitch=INTEGER)))
+BAR = record(bar=INTEGER, chords=array(record(at=INTEGER, symbol=STRING)), figures=array(FIGURE))
+GRAMMAR = """Offsets and lengths are SIXTEENTHS from the start of each bar, including pickups. Write concert pitch.
+Chord qualities: plain major as F, m, 5, dim, aug, 7, maj7, m7, m7b5, sus4, sus2, 7sus4, 6, m6, add9, madd9.
+Express a pedal's moving inner voice as actual chord states at the sung attack positions, including sub-beat changes when heard.
+Use a slash only for a persistently evidenced structural bass. An isolated melody tone or overtone should not become a held chord extension.
+Every bar reading begins at 0. Optional figures are actual accompaniment notes in MIDI pitch, S 60–76, A 55–74, T 48–69.
+Write them for a specific audible independent line, suspension or a musically connected answer. Leave figures empty where the cast suffices.
+Lead, top, inner and bass observations are in the original recording's time. The rehearsal clock is separate."""
+
+
+def named(profile, top):
+    return " ".join(
+        f"{NAMES[p]}{round(profile[p] / 10)}"
+        for p in sorted(range(12), key=profile.__getitem__, reverse=True)[:top]
+    )
+
+
+def pitched(p):
+    return NAMES[p % 12] + str(p // 12 - 1)
+
+
+class PhraseEvidence:
+    def __init__(self, e, whistle_confidence=0.8):
+        e = notation_view(e)
+        self.e = e
+        self.starts = [b["start_tick"] // GRID for b in e["bars"]]
+        self.instrument = defaultdict(list)
+        for n in e["notes"]:
+            t = round(seconds_to_tick(e, n["start"]) / GRID)
+            bar = bisect_right(self.starts, t)
+            if not bar or t >= e["timing"]["anchors"][-1]["tick"] // GRID:
+                continue
+            if (
+                n["source"] in ("piano", "guitar", "other", "bass", "accompaniment", "lead", "flute")
+                and n["confidence"] >= 0.4
+            ):
+                self.instrument[bar].append((t - self.starts[bar - 1], n))
+        self.options = vocal_options(e, whistle_confidence)
+        self.default = {k for k, v in self.options.items() if v["default"]}
+        self.compact = {}
+        self.details = {}
+        for bar in e["bars"]:
+            num = bar["number"]
+            row = e["score_material"]["frames"][num - 1]
+            frames = []
+            for i in range(0, len(row), 2):
+                block = row[i : i + 2]
+                profiles = [[sum(f[v][p] for f in block) / len(block) for p in range(12)] for v in range(4)]
+                frames.append([named(profile, top) for profile, top in zip(profiles, (3, 4, 4, 2))])
+            notes = sorted(self.instrument[num], key=lambda item: (item[0], -item[1]["confidence"]))
+            keys = [[at, pitched(n["pitch"])] for at, n in notes if n["source"] == "piano"]
+            lead = [[at, pitched(n["pitch"])] for at, n in notes if n["role"] == "lead"]
+            self.compact[num] = dict(
+                bar=num,
+                length=len(row),
+                half_beats=frames,
+                alternatives=sorted({NAMES[root] + quality for root, quality in rank_triads(row)}),
+                piano_attacks=" ".join(f"{at}:{p}" for at, p in dict.fromkeys(map(tuple, keys))),
+                vocal_attacks=" ".join(f"{at}:{p}" for at, p in lead),
+            )
+            movement = pedal_movements(
+                row, [(at, n["pitch"] % 12) for at, n in notes if n["source"] == "piano"]
+            )
+            if movement:
+                self.compact[num]["possible_pedal_motion"] = movement
+            self.details[num] = dict(
+                bar=num,
+                sixteenths=[[named(prof, 6) for prof in cell] for cell in row],
+                attacks=[
+                    [at, n["source"], pitched(n["pitch"]), round(n["end"] - n["start"], 2), n["id"]]
+                    for at, n in notes
+                ],
+            )
+
+    def register_peaks(self, n, beats=False):
+        material = self.e["score_material"].get("registers")
+        if not material:
+            return {}
+        from .registered_lines import FIRST_PITCH
+
+        result = {}
+        for view, frames in material[n - 1].items():
+            if max(frames[0]) < 0.16:
+                continue
+            spans = []
+            for frame in frames[1:] if beats else frames[:1]:
+                peaks = [
+                    i
+                    for i, v in enumerate(frame)
+                    if v >= max(0.12, max(frame) * 0.09) and v >= max(frame[max(0, i - 1) : i + 2])
+                ]
+                spans.append(
+                    " ".join(
+                        f"{pitched(i + FIRST_PITCH)}({frame[i]:.1f})"
+                        for i in sorted(peaks, key=frame.__getitem__, reverse=True)[:5]
+                    )
+                )
+            result[view] = " / ".join(spans)
+        return result
+
+    def options_for(self, first, last):
+        return {k: v for k, v in self.options.items() if first <= v["bar"] <= last}
+
+    def brief(self, n):
+        row = dict(self.compact[n])
+        matches = self.e["score_material"]["relatives"][n - 1]
+        if matches:
+            fit, j, shift = matches[0]
+            related = self.compact[j]
+            row["recurrence"] = dict(
+                bar=j,
+                transpose_to_here=shift,
+                similarity=fit,
+                piano_attacks=related["piano_attacks"],
+                vocal_attacks=related["vocal_attacks"],
+                mid=" / ".join(v[2] for v in related["half_beats"][::2]),
+            )
+        return row
+
+    def review(self, n):
+        row = self.compact[n]
+        result = dict(
+            bar=n,
+            hypotheses=row["alternatives"],
+            registered_beats=[" / ".join(frame) for frame in row["half_beats"][::2]],
+            keyboard=row["piano_attacks"],
+        )
+        if "possible_pedal_motion" in row:
+            result["possible_pedal_motion"] = row["possible_pedal_motion"]
+        related = self.e["score_material"]["relatives"][n - 1]
+        if related:
+            _, j, shift = related[0]
+            result["related_bar_and_shift"] = [j, shift]
+        return result
+
+
+def decision_evidence(legal):
+    fields = (
+        "id",
+        "original",
+        "target",
+        "pitch",
+        "default",
+        "paired",
+        "sources",
+        "measured",
+        "overlap_with_lead",
+    )
+    return [{k: row[k] for k in fields if k in row} for row in legal.values()]
+
+
+class PassageTools:
+    guidance = """Use inspect_passage for independent register readings and exact instrumental attacks at each sixteenth.
+You can compare a recurrence at its original key. For disputed singing you can also request a fresh local pitch measurement
+or transcribe an excerpt. Readings are acoustic observations, not proof of instrument identity."""
+    max_probes = 2
+
+    def __init__(self, recording, data):
+        self.recording, self.data = recording, data
+        self.recent, self.stage_calls = [], {}
+        self.identity = recording.signature()
+
+    def context(self):
+        return {
+            "views": self.recording.views,
+            "profile_columns": ["accompaniment low", "accompaniment mid", "keyboard mid", "bass low"],
+        }
+
+    def signature(self):
+        return [self.identity, self.recording.score_ids, "phrase-recording/2"]
+
+    def schemas(self):
+        return [
+            schema(
+                "inspect_passage",
+                "Read all sixteenth-note register spectra and timed source events for one bar.",
+                {"bar": INTEGER},
+                ["bar"],
+            ),
+            *[
+                s
+                for s in self.recording.schemas()
+                if s["function"]["name"] in ("check_note_pitch", "transcribe_passage", "inspect_score")
+            ],
+        ]
+
+    def dispatch(self, name, args):
+        if name == "inspect_passage":
+            if type(args.get("bar")) is not int or args["bar"] not in self.data.details:
+                raise ValueError("Choose a bar in the recording")
+            detail = self.data.details[args["bar"]]
+            result = dict(
+                bar=detail["bar"],
+                sixteenths=[" / ".join(f) for f in detail["sixteenths"]],
+                attacks=[" ".join(map(str, n)) for n in detail["attacks"]],
+            )
+            if self.data.e["score_material"].get("registers"):
+                result["absolute_register_by_beat"] = self.data.register_peaks(args["bar"], beats=True)
+            if "audible" in detail:
+                result["audible"] = {k: "".join(map(str, v["attacks"])) for k, v in detail["audible"].items()}
+            return result
+        return self.recording.dispatch(name, args)
+
+
+def validate_bars(bars, rows):
+    check_reading(bars, rows)
+    for b, row in zip(bars, rows):
+        occupied = set()
+        for fig in row["figures"]:
+            p = fig["part"]
+            low, high = singing_range(p)
+            for n in fig["notes"]:
+                a, z = n["at"], n["at"] + n["length"]
+                if not 0 <= a < z <= b["duration_ticks"] // GRID or not low <= n["pitch"] <= high:
+                    raise ValueError(f"Place the {p} figure within its range and bar {b['number']}")
+                slots = {(p, i) for i in range(a, z)}
+                if occupied & slots:
+                    raise ValueError("Authored notes for one singer cannot overlap")
+                occupied.update(slots)
+
+
+def chosen_edits(defaults, answer, legal):
+    use, omit = set(answer["apply"]), set(answer["retract"])
+    if (use | omit) - set(legal) or use & omit:
+        raise ValueError("Choose disjoint apply / retract ids from these vocal and whistle observations")
+    return (set(defaults) | use) - omit
+
+
+def written_bars(score, first, last):
+    rows = []
+    for i in range(first, last + 1):
+        parts = {}
+        for part in PARTS:
+            values = [
+                f"{n['offset'] // GRID}:{n['duration'] // GRID}:{pitched(n['pitch'])}"
+                + ("~" if n.get("tie_stop") else "")
+                for n in score["score"][part][i - 1]
+                if n["pitch"] is not None
+            ]
+            if values:
+                parts[part] = " ".join(values)
+        rows.append(dict(bar=i, parts=parts))
+    return rows
+
+
+def drum_phases(e, section):
+    """Describe where recurrent recorded drum accents fall in this meter."""
+    first, last = section["bars"]
+    votes = Counter()
+    for num in range(first, last + 1):
+        for hit in e.get("groove_bars", {}).get(str(num), {}).get("hits", []):
+            votes[(hit["offset"] // GRID, hit["kind"])] += 1
+    return [f"{at}:{kind}({hits}/{last - first + 1})" for (at, kind), hits in votes.most_common(6)]
+
+
+def review_harmony(client, store, book, plan):
+    """Read structural bass and inner motion across complete progressions before voicing the choir."""
+    rows = plan["bars"]
+    proposed = [r["chords"] for r in rows]
+    key = "unmeasured"
+    keys = {}
+    marks = {r["bar"]: r for r in book.e.get("rehearsal_marks", []) if "fifths" in r}
+    for n in range(1, len(rows) + 1):
+        if n in marks:
+            mark = marks[n]
+            key = f"{mark['fifths']} fifths, {mark.get('mode', 'major')}"
+        keys[n] = key
+    replacements = []
+    for first in range(1, len(rows) + 1, 12):
+        last = min(first + 11, len(rows))
+        context = []
+        for n in range(max(1, first - 1), min(len(rows), last + 1) + 1):
+            row = book.compact[n]
+            info = dict(
+                bar=n,
+                signature=keys[n],
+                reading=proposed[n - 1],
+                low_and_inner=[" / ".join((v[0], v[1], v[2])) for v in row["half_beats"]],
+                bass_attacks=" ".join(
+                    f"{at}:{pitched(note['pitch'])}"
+                    for at, note in book.instrument[n]
+                    if note["source"] == "bass"
+                ),
+                keyboard=row["piano_attacks"],
+                melody=row["vocal_attacks"],
+            )
+            if book.e["score_material"].get("registers"):
+                info["absolute_register"] = book.register_peaks(n)
+            if "possible_pedal_motion" in row:
+                info["possible_motion"] = row["possible_pedal_motion"]
+            nearby = book.e["score_material"]["relatives"][n - 1]
+            if nearby:
+                _, other, shift = nearby[0]
+                info["recurrence"] = dict(bar=other, transpose=shift, chords=proposed[other - 1])
+            context.append(info)
+
+        def verify(answer):
+            numbers = [x["bar"] for x in answer["replace"]]
+            if sorted(set(numbers)) != numbers or any(i < first or i > last for i in numbers):
+                raise ValueError("Replace complete readings for distinct requested bars in order")
+            check_reading([book.e["bars"][i - 1] for i in numbers], answer["replace"])
+
+        answer = request(
+            client,
+            store,
+            f"harmony-{first:03}",
+            "Independently adjudicate the underlying harmonic progression before voice allocation. "
+            "Hear a pedal across barlines: compare the inner degree on each attack in the accompaniment and piano against "
+            "its original register, bass, melody, cadence and transposed returns. Retain or resolve suspensions where the "
+            "supporting voice actually moves. A passing tone over a triad does not require a new chord or extended chord. "
+            "A slash needs a structural bass. Prefer a simple sustained interpretation where the sounding notes support it. "
+            "Check entrances and modulations against both neighbours. Return only revised full bar readings, with a brief "
+            "account of the instrumental evidence. Offsets are sixteenths, the first state is 0. " + GRAMMAR,
+            dict(first=first, last=last, bars=context),
+            dict(
+                replace=array(record(bar=INTEGER, chords=array(record(at=INTEGER, symbol=STRING)))),
+                reason=STRING,
+            ),
+            verify,
+        )
+        for item in answer["replace"]:
+            rows[item["bar"] - 1]["chords"] = item["chords"]
+        replacements.append(dict(bars=[first, last], **answer))
+    store.write("agent/phrase-score/harmony-review.json", replacements)
+
+
+def connected_figures(book, plan):
+    """Keep an isolated upper entrance when it quotes a call or matches a recorded line."""
+    owner = {}
+    for sect, scene in zip(book.e["performance_sections"], plan["scenes"], strict=True):
+        for n in range(sect["bars"][0], sect["bars"][1] + 1):
+            owner[n] = (sect, scene)
+    rows = plan["bars"]
+
+    def has_part(i, part):
+        if not 1 <= i <= len(rows):
+            return False
+        section, cast = owner[i]
+        return (
+            part in cast["support"]
+            or any(f["part"] == part and f["notes"] for f in rows[i - 1]["figures"])
+            or section["role"] != "voice"
+            and part in (cast["top"], cast["inner"])
+        )
+
+    removed = []
+    for i, row in enumerate(rows, 1):
+        section, _ = owner[i]
+        if section["role"] != "voice":
+            continue
+        retained = []
+        for fig in row["figures"]:
+            part = fig["part"]
+            notes = sorted(fig["notes"], key=lambda n: n["at"])
+            if has_part(i - 1, part) or has_part(i + 1, part) or not notes:
+                retained.append(fig)
+                continue
+            hits = sum(
+                any(
+                    abs(at - v["at"]) <= 1
+                    and n["pitch"] % 12 == v["pitch"] % 12
+                    and n["source"] in ("piano", "guitar", "other", "accompaniment", "backing")
+                    and n["confidence"] >= 0.55
+                    for at, n in book.instrument[i]
+                )
+                for v in notes
+            )
+            recent = [
+                n["pitch"]
+                for j in range(max(1, i - 2), i + 1)
+                for at, n in sorted(book.instrument[j], key=lambda pair: pair[0])
+                if n["role"] == "lead" and (j < i or at < notes[0]["at"])
+            ]
+            intervals = [b["pitch"] - a["pitch"] for a, b in zip(notes, notes[1:])]
+            prior = [b - a for a, b in zip(recent, recent[1:])]
+            echoed = bool(intervals) and any(
+                prior[j : j + len(intervals)] == intervals for j in range(len(prior))
+            )
+            if echoed or (hits >= 2 and 3 * hits >= 2 * len(notes)):
+                retained.append(fig)
+            else:
+                removed.append(dict(bar=i, part=part, notes=len(notes)))
+        row["figures"] = retained
+    return removed
+
+
+def direct(client, store, cfg, e):
+    book = PhraseEvidence(e, cfg["arrangement"]["whistle_min_confidence"])
+    recording = RecordingTools(store, store, cfg, book.e)
+    tools = PassageTools(recording, book)
+    sections = e["performance_sections"]
+    bars = e["bars"]
+    overview = []
+    for s in sections:
+        first = s["bars"][0]
+        lanes = e["score_material"]["keyboard"].get(str(first), {})
+        overview.append(
+            dict(
+                bars=s["bars"],
+                role=s["role"],
+                level=s["relative_level"],
+                drums=s["drums"],
+                recorded_drum_phases=drum_phases(e, s),
+                related=s.get("related_phrase"),
+                measured_layers={k: len(v) for k, v in lanes.items()},
+                meter=[bars[first - 1]["numerator"], bars[first - 1]["denominator"]],
+            )
+        )
+    scenes = []
+    for ix in range(0, len(sections), 12):
+        batch = sections[ix : ix + 12]
+
+        def check(answer):
+            if [s["first"] for s in answer["scenes"]] != [s["bars"][0] for s in batch]:
+                raise ValueError("Submit the requested first bars in order")
+            for s, scene in zip(batch, answer["scenes"]):
+                confirm_scene(scene, bars[s["bars"][0] - 1 : s["bars"][1]])
+
+        answer = request(
+            client,
+            store,
+            f"cast-{ix + 1:03}",
+            "Plan actual vocal roles across this a cappella song. A quiet entry may use one inner voice; give upper singers "
+            "connected entries, let each contribute early where musically justified and develop repeated phrases. "
+            "Assign separate top and inner singers for keyboard, preferably vertically ordered. Support lists additional "
+            "sustained singers during instrumental phrases and the desired accompanying singers during sung phrases. "
+            "Bass has its own staff. Choose held, pulse, or lift articulation. Author a repeatable one-bar VP pattern "
+            "as ordered {at,kind} in sixteenths for the measured meter, or [] for silence. Use an intelligible downbeat and "
+            "a recurring contrasting accent using the observed drum phases offset:kind(votes/bars); let the solo and meter govern simplification. Only drum-active passages will use it. Consider phrase seams and modulations.",
+            dict(form=overview, requested=overview[ix : ix + 12], prior=scenes[-2:]),
+            {"scenes": array(SCENE)},
+            check,
+        )
+        scenes.extend(answer["scenes"])
+    plan = dict(
+        format=FORMAT,
+        evidence_digest=digest(e),
+        whistle_min_confidence=cfg["arrangement"]["whistle_min_confidence"],
+        scenes=scenes,
+        bars=[],
+        vocal_edits=[],
+    )
+    edits = set(book.default)
+    fields = dict(bars=array(BAR), apply=array(STRING), retract=array(STRING), reason=STRING)
+    for ix, (s, scene) in enumerate(zip(sections, scenes, strict=True)):
+        first, last = s["bars"]
+        legal = book.options_for(first, last)
+
+        def check(answer):
+            validate_bars(bars[first - 1 : last], answer["bars"])
+            chosen_edits(edits, answer, legal)
+
+        context = dict(
+            cast=scene,
+            role=s["role"],
+            bars=[book.brief(n) for n in range(first, last + 1)],
+            columns=["instrumental low", "instrumental mid", "piano mid", "bass low"],
+            preceding=plan["bars"][-2:],
+            following=book.compact.get(last + 1, {}).get("half_beats", [])[:1],
+            vocal_decisions=decision_evidence(legal),
+        )
+        answer = request(
+            client,
+            store,
+            f"transcribe-{first:03}",
+            "Act as a transcriber and arranger. Read each bar's ordered acoustic profiles and instrument attacks in context. "
+            "Find the underlying harmonic function and the actual changing inner notes. Compare repetitions under transposition. "
+            "A strong bass partial can be a fifth, and a late passing seventh should not sustain through the whole bar. "
+            "Keep clearly measured instrumental runs in the top and inner lines assigned in the cast. Where the observed "
+            "upper note moves under a stationary root, inspect the individual attacks if the half-beat profile blurs them. "
+            "Read the whole vocal phrase. Apply or retract the listed vocal decisions when supported by independent attacks, "
+            "syllables, continuous pitches and rests. Defaults are already active. Empty lists preserve them. "
+            + GRAMMAR,
+            context,
+            fields,
+            check,
+            tools,
+        )
+        plan["bars"].extend(answer["bars"])
+        edits = chosen_edits(edits, answer, legal)
+    plan["vocal_edits"] = sorted(edits)
+    if e["score_material"].get("version", 1) >= 2:
+        review_harmony(client, store, book, plan)
+    if e["score_material"].get("registers"):
+        from .registered_lines import apply_pedals, lines_over_pedals
+
+        plan["pedal_lines"] = lines_over_pedals(e, plan["bars"])
+        apply_pedals(plan["bars"], plan["pedal_lines"])
+        plan["isolated_figure_review"] = connected_figures(book, plan)
+    arr = cfg["arrangement"]
+    draft = realize_score(e, plan, arr["title"], arr["max_phrase_seconds"])
+    store.write("agent/phrase-score/first-reading.json", plan)
+    store.write("work/phrase-readback/score.json", draft)
+    command(
+        [cfg["render"]["python"], "-m", "vibacappella.phrase_audio", str(store.root)],
+        store.path("logs/first-reading-audio.log"),
+        cfg["render"]["timeout_seconds"],
+        worker_env(),
+        [cfg["llm"]["api_key_env"]],
+    )
+    measured = store.read("work/phrase-readback/measured.json")
+    if measured["score"] != digest(draft):
+        raise ValueError("The readback waveform belongs to another score")
+    for n, detail in book.details.items():
+        detail["audible"] = {name: rows[n - 1] for name, rows in measured["measured"].items()}
+    recording.set_scores(first_reading=draft)
+    final = deepcopy(plan)
+    reviews = []
+    for ix in range(0, len(sections), 2):
+        group = sections[ix : ix + 2]
+        first, last = group[0]["bars"][0], group[-1]["bars"][1]
+        legal = book.options_for(first, last)
+
+        def verify(answer):
+            numbers = [r["bar"] for r in answer["replace_bars"]]
+            if len(set(numbers)) != len(numbers) or any(n < first or n > last for n in numbers):
+                raise ValueError("Replace only distinct bars within this phrase group")
+            validate_bars([bars[n - 1] for n in numbers], answer["replace_bars"])
+            permitted = {s["bars"][0]: s["bars"] for s in group}
+            used = set()
+            for scene in answer["replace_scenes"]:
+                key = scene["first"]
+                if key not in permitted or key in used:
+                    raise ValueError("Use the start of a requested phrase once for recasting")
+                used.add(key)
+                l, r = permitted[key]
+                confirm_scene(scene, bars[l - 1 : r])
+            chosen_edits(edits, answer, legal)
+
+        answer = request(
+            client,
+            store,
+            f"readback-{first:03}",
+            "Independently examine the actual sung score in sixteenths offset:length:pitch with ~ for ties from prior against "
+            "the original recording profiles. You may replace full bar readings or restage a phrase, and change vocal "
+            "interpretations. Check the active low note against the root, positions of suspensions and their resolutions, "
+            "whether a passing seventh is being sung throughout, voice leading at modulation, redundant same-note consonants, "
+            "unmotivated entrances, monotonous long absences and whether VP reinforces the meter. Retain well-supported "
+            "material. A replacement bar supplies the complete chords and figures for that bar. Apply/retract ids affect "
+            "the existing vocal decisions. Audible arrays are spectral attack strengths 0–9 for each sixteenth, "
+            "measured in the original and an actual piano rehearsal render, aligned by musical position. The passage "
+            "tool also has each individual printed singer's render measurements. Give a short checkable verdict. "
+            + GRAMMAR,
+            dict(
+                cast=scenes[ix : ix + 2],
+                original=[book.review(n) for n in range(first, last + 1)],
+                written=written_bars(draft, max(1, first - 1), min(len(bars), last + 1)),
+                harmonies=plan["bars"][first - 1 : last],
+                registered_inner_lines=[
+                    line
+                    for line in plan.get("pedal_lines", [])
+                    if line["first"] <= last and line["last"] >= first
+                ],
+                audible=[
+                    {
+                        k: "".join(map(str, v["attacks"]))
+                        for k, v in book.details[n]["audible"].items()
+                        if k in ("original", "Full_Mix", "vocals", "Lead", "drums", "VP")
+                    }
+                    for n in range(first, last + 1)
+                ],
+                vocal_decisions=decision_evidence(legal),
+                active_edits=sorted(edits & legal.keys()),
+            ),
+            dict(
+                replace_bars=array(BAR),
+                replace_scenes=array(SCENE),
+                apply=array(STRING),
+                retract=array(STRING),
+                reason=STRING,
+            ),
+            verify,
+            tools,
+        )
+        for row in answer["replace_bars"]:
+            final["bars"][row["bar"] - 1] = row
+        for scene in answer["replace_scenes"]:
+            j = next(j for j, s in enumerate(final["scenes"]) if s["first"] == scene["first"])
+            final["scenes"][j] = scene
+        edits = chosen_edits(edits, answer, legal)
+        reviews.append(dict(bars=[first, last], **answer))
+    if plan.get("pedal_lines"):
+        apply_pedals(final["bars"], plan["pedal_lines"])
+    if e["score_material"].get("registers"):
+        final["isolated_figure_review"] += connected_figures(book, final)
+    final["vocal_edits"] = sorted(edits)
+    store.write(
+        "agent/phrase-score/readback.json",
+        dict(
+            first_score=digest(draft),
+            first_mix=measured["rehearsal_mix"],
+            measurements=measured["signature"],
+            reviews=reviews,
+            probe_usage=tools.stage_calls,
+            **(
+                {"harmony_review": digest(store.read("agent/phrase-score/harmony-review.json"))}
+                if e["score_material"].get("version", 1) >= 2
+                else {}
+            ),
+        ),
+    )
+    store.write("agent/phrase-score/spec.json", final)
+    return final

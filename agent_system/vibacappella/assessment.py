@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 
 from .llm import provider_receipt
 from .melody_evaluation import compare_melodies
-from .music import PARTS, playback_seconds, sound_events
+from .music import PARTS, playback_seconds, seconds_to_tick, sound_events
 from .reduction import audit_foreground
 from .storage import Store, digest, read_json, sha256
 
@@ -33,6 +33,12 @@ def frozen_run(folder):
     if "lead_review_digest" in generation:
         from .lead_review_report import frozen_review
         frozen_review(store, generation, evidence, score)
+    if "phrase_review_digest" in generation:
+        review = store.read("agent/phrase-score/readback.json")
+        if digest(review) != generation["phrase_review_digest"]:
+            raise ValueError("The phrase readback has diverged from the frozen arrangement")
+        if "harmony_review" in review and digest(store.read("agent/phrase-score/harmony-review.json")) != review["harmony_review"]:
+            raise ValueError("The harmonic review has diverged from the frozen arrangement")
     return store, score, evidence, generation, validation
 
 
@@ -126,7 +132,11 @@ def artist_inventory(path, solo, scores):
 def describe(run):
     store, score, evidence, generation, validation = run
     warnings = validation["warnings"]
-    themes = audit_foreground(score, evidence) if "ensemble_phrasing" in evidence else {}
+    if "phrase_reading" in validation:
+        layers = validation["phrase_reading"]["keyboard"].values()
+        themes = {"theme_attacks":sum(v["expected"] for v in layers),"theme_attacks_kept":sum(v["sounding"] for v in layers)}
+    else:
+        themes = audit_foreground(score, evidence) if "ensemble_phrasing" in evidence else {}
     ac = store.read("config.json")["analysis"]
     last = score["bars"][-1]
     duration = playback_seconds(score, last["start_tick"] + last["duration_ticks"]) - playback_seconds(
@@ -217,6 +227,7 @@ def comparison_audio(previous_dir, candidate_dir, start, end, output):
         raise ValueError("Listening excerpts must come from the same recording")
     if not 0 <= start < end <= min(r[2]["duration_seconds"] for r in (previous, candidate)):
         raise ValueError("Choose a window inside the recording")
-    pair = [dict(r[1], playback_timing=r[1]["timing"]) for r in (previous, candidate)]
+    pair = [r[1] for r in (previous, candidate)]
+    windows = [(playback_seconds(s, seconds_to_tick(s, start)), playback_seconds(s, seconds_to_tick(s, end))) for s in pair]
     cfg = candidate[0].read("config.json")
-    return render_comparison(pair, cfg, [(start, end)] * 2, output)
+    return render_comparison(pair, cfg, windows, output)

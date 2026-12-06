@@ -193,3 +193,75 @@ def controls(store, root, origin, questions=()):
   player.src = take.selectedOptions[0].dataset.file;
 }})();
 </script>"""
+
+
+def phrase_controls(store, root, score, extension):
+    """Match the same musical position in the original and both rendered readings."""
+    import json
+    import os
+    from html import escape
+    from urllib.parse import quote
+
+    from .music import tick_to_seconds
+
+    take_files = [
+        ("score", "本版排练音", root / "audio" / ("Full_Mix." + extension)),
+        ("recording", "原录音", store.path(store.read("state.json")["input"])),
+        ("draft", "首稿排练音", store.path("work/phrase-readback/audio/Full_Mix.wav")),
+    ]
+    options = "".join(
+        f'<option value="{key}" data-file="{escape(quote(os.path.relpath(path, root)))}">{label}</option>'
+        for key, label, path in take_files if path.is_file()
+    )
+    ticks = [b["start_tick"] for b in score["bars"]] + [score["timing"]["anchors"][-1]["tick"]]
+    markers = {
+        name: [round(mapping(score, tick), 6) for tick in ticks]
+        for name, mapping in (("source", tick_to_seconds), ("rehearsal", playback_seconds))
+    }
+    return f"""<section><h2>按小节对听</h2>
+<label>从第 <input id="bar-start" type="number" min="1" max="{len(ticks)-1}" value="1"> 小节</label>
+<label>到第 <input id="bar-end" type="number" min="1" max="{len(ticks)-1}" value="1"> 小节</label>
+<label>试听 <select id="bar-take">{options}</select></label>
+<button type="button" id="bar-play">从选段开头听</button>
+<audio id="bar-audio" controls preload="none"></audio>
+<p><a href="arrangement-spec.json">编曲与和声决定</a> · <a href="phrase-readback.json">逐句复核记录</a></p></section>
+<script>
+(() => {{
+  const times = {json.dumps(markers, separators=(",", ":"))};
+  const first = document.getElementById('bar-start'), last = document.getElementById('bar-end');
+  const select = document.getElementById('bar-take'), player = document.getElementById('bar-audio');
+  const timeline = key => key === 'recording' ? times.source : times.rehearsal;
+  const clamp = (n, low, high) => Math.max(low, Math.min(n, high));
+  function span() {{
+    const a = clamp(Math.round(Number(first.value)) || 1, 1, times.source.length-1);
+    const b = clamp(Math.round(Number(last.value)) || a, a, times.source.length-1);
+    first.value = a;
+    last.value = b;
+    return [a-1, b];
+  }}
+  let current = select.value;
+  function seek(time, play) {{
+    const file = select.selectedOptions[0].dataset.file;
+    const jump = () => {{ player.currentTime = time; if (play) player.play().catch(() => {{}}); }};
+    player.onloadedmetadata = null;
+    if (file === player.getAttribute('src') && player.readyState >= 1) jump();
+    else {{ player.onloadedmetadata = jump; player.src = file; player.load(); }}
+  }}
+  function restart() {{ seek(timeline(current)[span()[0]], true); }}
+  select.onchange = () => {{
+    const [a,b] = span(), before = timeline(current), t = player.currentTime;
+    current = select.value;
+    const after = timeline(current);
+    let bar = a, beat = 0;
+    if (t >= before[a] && t < before[b]) {{
+      while (bar+1 < b && t >= before[bar+1]) bar++;
+      beat = (t-before[bar]) / (before[bar+1]-before[bar]);
+    }}
+    seek(after[bar] + beat * (after[bar+1]-after[bar]), true);
+  }};
+  first.onchange = last.onchange = () => {{ const [a] = span(); seek(timeline(current)[a], false); }};
+  document.getElementById('bar-play').onclick = restart;
+  player.ontimeupdate = () => {{ if (!player.paused && player.currentTime >= timeline(current)[span()[1]]) player.pause(); }};
+  player.src = select.selectedOptions[0].dataset.file;
+}})();
+</script>"""

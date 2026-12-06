@@ -10,7 +10,7 @@ from .acoustic_attacks import observations_for
 
 
 def create_report(store, root, *, lead_review=None):
-    from .rehearsal_auditions import controls
+    from .rehearsal_auditions import controls, phrase_controls
     score, evidence, validation = store.read("score.json"), store.read("evidence.json"), store.read("validation.json")
     render = json.loads((root/"audio_render.json").read_text())
     counts = Counter(ev["role"] for bars in score["score"].values() for bar in bars for ev in bar if ev["pitch"] is not None)
@@ -45,8 +45,13 @@ def create_report(store, root, *, lead_review=None):
         write_page(store, root, lead_review, evidence, store.read("config.json"), piano, score)
         report["lead_transcription_review"] = "lead-review.json"
         audit_link = '<section><h2><a href="lead-review.html">主唱转录自检</a></h2><p>' + summary(lead_review) + '</p></section>'
+    phrase_review = (root/"phrase-readback.json").is_file()
+    if phrase_review:
+        report["phrase_readback"] = "phrase-readback.json"
     write_json(root/"review.json", report)
     audio = "mp3" if (root/"audio/Full_Mix.mp3").exists() else "wav"
+    listening = (phrase_controls(store, root, score, audio) if phrase_review else
+                 controls(store, root, evidence["timing"]["anchors"][0]["seconds"], attack_questions))
     rows = "".join(f'<tr><td>{p}</td><td><a href="scores/{p}.pdf">PDF</a> · <a href="scores/{p}.musicxml">MusicXML</a></td>'
                    f'<td><audio controls preload="none" src="audio/{p}.{audio}"></audio></td>'
                    f'<td><audio controls preload="none" src="audio/Focus_{p}.{audio}"></audio></td></tr>' for p in PARTS)
@@ -60,7 +65,7 @@ def create_report(store, root, *, lead_review=None):
 <p><audio controls preload="none" src="audio/Full_Mix.{audio}"></audio> 全混音</p>
 <p><audio controls preload="none" src="audio/Without_Lead.{audio}"></audio> 去主唱</p></header>
 {audit_link}
-{controls(store, root, evidence["timing"]["anchors"][0]["seconds"], attack_questions)}
+{listening}
 <table><tr><th>声部</th><th>谱面</th><th>独听</th><th>突出声部练习</th></tr>{rows}</table>
 <h2>需要核对的证据</h2><ul>{warnings}</ul><details><summary>自动检查与 agent 审校记录</summary><pre>{escape(json.dumps(report, ensure_ascii=False, indent=2))}</pre></details>
 <p><a href="form.json">段落、旋律再现与待听证据</a> · <a href="playback.json">实际 MIDI 轨与音色</a> · <a href="manifest.json">文件校验单</a> · <a href="review.json">完整审校记录</a></p></html>'''

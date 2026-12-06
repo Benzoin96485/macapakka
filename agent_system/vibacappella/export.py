@@ -435,6 +435,17 @@ def export_bundle(store, cfg):
     write_json(root/"score.json", score)
     if generation:
         write_json(root/"generation.json", generation)
+        if "phrase_review_digest" in generation:
+            review = store.read("agent/phrase-score/readback.json")
+            if digest(review) != generation["phrase_review_digest"]:
+                raise ValueError("The phrase readback differs from the frozen arrangement")
+            if "harmony_review" in review:
+                harmony_review = store.read("agent/phrase-score/harmony-review.json")
+                if digest(harmony_review) != review["harmony_review"]:
+                    raise ValueError("The pre-voicing harmonic review differs from the frozen arrangement")
+                write_json(root/"harmony-review.json", harmony_review)
+            write_json(root/"phrase-readback.json", review)
+            write_json(root/"arrangement-spec.json", generation["section_plan"])
         if "auditions_digest" in generation:
             auditions = store.read("agent/reduction/auditions.json")
             if digest(auditions) != generation["auditions_digest"]:

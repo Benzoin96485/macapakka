@@ -10,6 +10,23 @@ from .workload import BREATH_SECONDS, ensemble_texture, vocal_workload
 
 def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_min_confidence=.8):
     end = end or len(score["bars"])
+    raw = evidence
+    alternate_attacks = {}
+    instrumental_bass_ids = set()
+    if score.get("composition_format") == "recording-score/2":
+        from .rehearsal_clock import notation_view
+        from .vocal_reading import onset_measurements
+        from statistics import median
+        evidence = notation_view(evidence)
+        instrumental_bass_ids = {source for lanes in evidence["score_material"]["keyboard"].values()
+                                 for event in lanes["foot"] for source in event["source_ids"]}
+        accepted = set(score["vocal_edits"])
+        for case in evidence["score_material"]["voice"]["proposals"]:
+            t = case.get("written_tick")
+            if case["kind"] == "onset" and t is not None and f"move-{t // GRID}" in accepted:
+                measured = onset_measurements(case)
+                if measured:
+                    alternate_attacks[case["written_id"]] = seconds_to_tick(evidence, median(measured))
     evidence = effective_evidence(score, evidence)
     errors, warnings = [], []
     ids = {n["id"]: n for n in evidence["notes"]}
@@ -18,11 +35,12 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
         dest.append(dict(code=code, **kw))
     free_spans = []
     reduction = score.get("composition_format") == "recording-reduction/1"
+    reading = score.get("composition_format") == "recording-score/2"
     rehearsal = {"timing": score.get("playback_timing", evidence["timing"])}
     if "composition_format" in score:
         from .composition import FORMAT, freedom
         from .music import check_timing
-        if score["composition_format"] not in (FORMAT, "recording-reduction/1") or score["timing"] != evidence["timing"]:
+        if score["composition_format"] not in (FORMAT, "recording-reduction/1", "recording-score/2") or score["timing"] != evidence["timing"]:
             issue(errors, "composition_source_clock_changed")
         try:
             clock = score["playback_timing"]
@@ -30,7 +48,7 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
         except (KeyError, IndexError, ValueError, TypeError):
             issue(errors, "invalid_playback_clock")
             rehearsal = {"timing": evidence["timing"]}
-        freedoms = [False] * len(evidence["performance_sections"]) if reduction else freedom(evidence)
+        freedoms = [False] * len(evidence["performance_sections"]) if reduction or reading else freedom(evidence)
         for section, allowed in zip(evidence["performance_sections"], freedoms):
             first,last = section["bars"]
             direction = score["section_directions"].get(str(first),{})
@@ -47,6 +65,11 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                         free_spans[-1]=(free_spans[-1][0],b)
                     else:
                         free_spans.append((a,b))
+    if reading:
+        from .harmonic_reading import chart
+        evidence = dict(evidence, harmonies=chart(raw, score["harmonic_reading"]))
+        if [h["id"] for h in score["harmonies"]] != [h["id"] for h in evidence["harmonies"]]:
+            issue(errors, "harmony_reading_coverage_changed")
     references = {h["id"]: h for h in evidence["harmonies"]}
     for h in score["harmonies"]:
         ref = references.get(h["id"])
@@ -96,12 +119,18 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                     if not matching:
                         issue(errors, "source_pitch_changed", part=part, bar=bi+1)
                     a = bar["start_tick"]+ev["offset"]
-                    if matching and not any(seconds_to_tick(evidence, n["start"])-GRID <= a <= seconds_to_tick(evidence, n["end"])+GRID for n in matching):
-                        issue(errors, "source_time_mismatch", part=part, bar=bi+1)
+                    if matching:
+                        within_source = any(seconds_to_tick(evidence, n["start"])-GRID <= a <=
+                                            seconds_to_tick(evidence, n["end"])+GRID for n in matching)
+                        measured_attack = any(abs(alternate_attacks[n["id"]] - a) <= GRID / 2
+                                              for n in matching if n["id"] in alternate_attacks)
+                        if not (within_source or measured_attack):
+                            issue(errors, "source_time_mismatch", part=part, bar=bi+1)
                     valid_role = {"lead": lambda n: n["role"] == "lead",
                                   "piano": lambda n: n["source"] in ("piano", "guitar") or
                                                      (n["source"] == "accompaniment" and n.get("estimator") == "mixture_transients"),
-                                  "instrumental_line": lambda n: n["source"] in ("other", "piano", "guitar", "accompaniment", "mix"),
+                                  "instrumental_line": lambda n: n["source"] in ("other", "piano", "guitar", "accompaniment", "mix") or
+                                      (part == "Bass" and n["source"] == "bass" and n["id"] in instrumental_bass_ids),
                                   "flute": lambda n: n["instrument"] == "flute",
                                   "bass": lambda n: n["source"] == "bass",
                                   "vocal_backing": lambda n: n["role"] in ("backing", "backing_candidate")}[ev["role"]]
@@ -134,7 +163,7 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
             continue
         c = h["candidates"][h["selected"]]
         sounding, bass = set(), set()
-        harmony_parts = ("Lead", "Whistle", "Soprano", "Alto", "Tenor", "Bass") if reduction else ("Soprano", "Alto", "Tenor", "Bass")
+        harmony_parts = ("Lead", "Whistle", "Soprano", "Alto", "Tenor", "Bass") if reduction or reading else ("Soprano", "Alto", "Tenor", "Bass")
         for part in harmony_parts:
             for ev in sounding_parts[part]:
                 if ev["start"] < h["end_tick"] and ev["end"] > h["start_tick"]:
@@ -145,7 +174,7 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
             continue
         missing = defining_pcs(c)-sounding
         reference = references.get(h["id"], {})
-        provisional = reduction and not reference.get("locked") and reference.get("confidence") in ("low", "provisional")
+        provisional = (reduction or reading) and not reference.get("locked") and reference.get("confidence") in ("low", "provisional")
         if missing:
             issue(warnings if provisional else errors, "missing_harmonic_colour", harmony=h["id"], symbol=c["symbol"], pitch_classes=sorted(missing))
         if c["bass_pc"] not in bass:
@@ -206,6 +235,25 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
     texture, texture_warnings = ensemble_texture(score, sounding_parts, start, end)
     warnings.extend(texture_warnings)
     reduction_audit = {}
+    if reading:
+        from .vocal_score import audit_reading
+        try:
+            audit = audit_reading(score, raw, start, end, whistle_min_confidence)
+        except ValueError as error:
+            issue(errors, "invalid_vocal_reading", detail=str(error))
+        else:
+            reduction_audit["phrase_reading"] = audit
+            if score.get("pedal_lines"):
+                from .registered_lines import audit_lines
+                register_audit = audit_lines(score, evidence, start, end)
+                audit["confirmed_register_bars"] = register_audit["confirmed_bars"]
+                errors.extend(register_audit["errors"])
+            for part, difference in audit["voice_mismatches"].items():
+                if difference:
+                    issue(errors,"accepted_vocal_reading_changed",part=part,count=difference)
+            for layer, counts in audit["keyboard"].items():
+                if counts["expected"] != counts["sounding"]:
+                    issue(errors,"missing_keyboard_layer",layer=layer,**counts)
     if reduction:
         from .reduction import audit_foreground
         fidelity = audit_foreground(score, evidence, start, end, whistle_min_confidence)
