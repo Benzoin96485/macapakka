@@ -88,6 +88,27 @@ class MusicalInvariants(Base):
         lead["pitch"] += 1
         self.assertIn("source_pitch_changed", [e["code"] for e in validate(self.score, self.evidence)["errors"]])
 
+    def test_tied_source_timing_uses_the_actual_attack_in_a_partial_review(self):
+        self.arrange()
+        source = next(n for n in self.evidence["notes"] if n["source"] == "piano" and n["start"] == 0)
+        other = dict(source, id="different-source-at-the-same-time")
+        evidence = dict(self.evidence, notes=[*self.evidence["notes"], other])
+        staff = self.score["score"]["Tenor"]
+        for i, bar in enumerate(self.score["bars"][:3]):
+            event = note(source["pitch"], 0, bar["duration_ticks"], "instrumental_line", [source["id"]])
+            staff[i] = [dict(event, tie_start=i < 2, tie_stop=i > 0)]
+
+        def timing_errors():
+            report = validate(self.score, evidence, start=3, end=3)
+            return [e for e in report["errors"] if e["code"] == "source_time_mismatch" and e["part"] == "Tenor"]
+
+        self.assertFalse(timing_errors())
+        staff[2][0]["source_ids"] = [other["id"]]
+        self.assertTrue(timing_errors())
+        staff[2][0]["source_ids"] = [source["id"]]
+        staff[1][0]["tie_start"] = staff[2][0]["tie_stop"] = False
+        self.assertTrue(timing_errors())
+
     def test_editorial_label_cannot_bypass_lead_source_rules(self):
         self.arrange()
         lead = next(e for e in self.score["score"]["Lead"][0] if e["pitch"] is not None)

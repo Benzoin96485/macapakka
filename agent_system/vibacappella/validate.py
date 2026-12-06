@@ -1,11 +1,28 @@
 """Independent invariants. Musical evidence confidence is never a proof of fidelity."""
 from bisect import bisect_right
 
-from .music import PARTS, RANGES, DRUMS, GRID, tick_to_seconds, seconds_to_tick, sound_events, effective_evidence, defining_pcs
+from .music import PARTS, RANGES, DRUMS, GRID, active_notes, tick_to_seconds, seconds_to_tick, sound_events, effective_evidence, defining_pcs
 from .storage import digest
 from .fidelity import inspect_fidelity, summary
 from .sonority import inspect_sonority, sonority_summary
 from .workload import BREATH_SECONDS, ensemble_texture, vocal_workload
+
+
+def tied_source_onsets(score):
+    """Carry a recording credit across a continuous tie for as long as the same source is cited."""
+    onsets = {}
+    for part in PARTS:
+        next_tick, previous_pitch, origins = None, None, {}
+        for start, end, note in active_notes(score, part):
+            sources = note.get("source_ids", [])
+            if note.get("tie_stop") and start == next_tick and note["pitch"] == previous_pitch:
+                origins = {source: origins.get(source, start) for source in sources}
+                onsets[part, start] = origins
+            else:
+                origins = dict.fromkeys(sources, start)
+            next_tick = end if note.get("tie_start") else None
+            previous_pitch = note["pitch"]
+    return onsets
 
 
 def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_min_confidence=.8):
@@ -13,7 +30,7 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
     raw = evidence
     alternate_attacks = {}
     gesture_licenses = {}
-    attack_origins = {}
+    tied_onsets = tied_source_onsets(score)
     instrumental_bass_ids = set()
     if score.get("composition_format") == "recording-score/2":
         from .rehearsal_clock import notation_view
@@ -25,12 +42,6 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
         if evidence["score_material"].get("version", 1) >= 4:
             from .vocal_gestures import licensed_keyboard
             gesture_licenses = licensed_keyboard(evidence, score)
-            from .music import active_notes
-            for part in ("Soprano", "Alto", "Tenor", "Bass"):
-                for onset, _, n in active_notes(score, part):
-                    if not n.get("tie_stop") or part not in attack_origins:
-                        attack_origins[part] = onset
-                    attack_origins[part, onset] = attack_origins[part]
         accepted = set(score["vocal_edits"])
         for case in evidence["score_material"]["voice"]["proposals"]:
             t = case.get("written_tick")
@@ -145,11 +156,13 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                         issue(errors, "source_pitch_changed", part=part, bar=bi+1)
                     a = bar["start_tick"]+ev["offset"]
                     if matching:
-                        within_source = any(seconds_to_tick(evidence, n["start"])-GRID <= a <=
-                                            seconds_to_tick(evidence, n["end"])+GRID for n in matching)
-                        measured_attack = any(abs(alternate_attacks[n["id"]] - a) <= GRID / 2
-                                              for n in matching if n["id"] in alternate_attacks)
-                        licensed = any((lo <= a < hi or lo <= attack_origins.get((part, a), a) < hi) and pc == p % 12 for n in matching
+                        origins = tied_onsets.get((part, a), {})
+                        positions = [(n, t) for n in matching for t in {a, origins.get(n["id"], a)}]
+                        within_source = any(seconds_to_tick(evidence, n["start"])-GRID <= t <=
+                                            seconds_to_tick(evidence, n["end"])+GRID for n, t in positions)
+                        measured_attack = any(abs(alternate_attacks[n["id"]] - t) <= GRID / 2
+                                              for n, t in positions if n["id"] in alternate_attacks)
+                        licensed = any(lo <= t < hi and pc == p % 12 for n, t in positions
                                        if (span := gesture_licenses.get((part, n["id"])))
                                        for lo, hi, pc in [span])
                         if not (within_source or measured_attack or licensed):
