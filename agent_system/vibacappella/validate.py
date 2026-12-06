@@ -12,6 +12,8 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
     end = end or len(score["bars"])
     raw = evidence
     alternate_attacks = {}
+    gesture_licenses = {}
+    attack_origins = {}
     instrumental_bass_ids = set()
     if score.get("composition_format") == "recording-score/2":
         from .rehearsal_clock import notation_view
@@ -20,6 +22,15 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
         evidence = notation_view(evidence)
         instrumental_bass_ids = {source for lanes in evidence["score_material"]["keyboard"].values()
                                  for event in lanes["foot"] for source in event["source_ids"]}
+        if evidence["score_material"].get("version", 1) >= 4:
+            from .vocal_gestures import licensed_keyboard
+            gesture_licenses = licensed_keyboard(evidence, score)
+            from .music import active_notes
+            for part in ("Soprano", "Alto", "Tenor", "Bass"):
+                for onset, _, n in active_notes(score, part):
+                    if not n.get("tie_stop") or part not in attack_origins:
+                        attack_origins[part] = onset
+                    attack_origins[part, onset] = attack_origins[part]
         accepted = set(score["vocal_edits"])
         for case in evidence["score_material"]["voice"]["proposals"]:
             t = case.get("written_tick")
@@ -124,7 +135,10 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                                             seconds_to_tick(evidence, n["end"])+GRID for n in matching)
                         measured_attack = any(abs(alternate_attacks[n["id"]] - a) <= GRID / 2
                                               for n in matching if n["id"] in alternate_attacks)
-                        if not (within_source or measured_attack):
+                        licensed = any((lo <= a < hi or lo <= attack_origins.get((part, a), a) < hi) and pc == p % 12 for n in matching
+                                       if (span := gesture_licenses.get((part, n["id"])))
+                                       for lo, hi, pc in [span])
+                        if not (within_source or measured_attack or licensed):
                             issue(errors, "source_time_mismatch", part=part, bar=bi+1)
                     valid_role = {"lead": lambda n: n["role"] == "lead",
                                   "piano": lambda n: n["source"] in ("piano", "guitar") or

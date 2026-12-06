@@ -158,6 +158,36 @@ class ForegroundTests(unittest.TestCase):
             self.assertEqual(transcribe_foreground(e, paths, mix, {}), [])
         self.assertEqual(exposed_flute_regions([(2, 0.99), (4, 0.98)], [dict(start=0.1, end=5.9)], 6.0), [])
 
+    def test_separately_audible_voice_and_wind_are_both_written_in_a_duet(self):
+        import numpy as np
+        import soundfile as sf
+        from vibacappella.foreground import transcribe_foreground
+        for shift, pulse in ((1, 0.46), (-2, 0.66)):
+            with self.subTest(key=shift), tempfile.TemporaryDirectory() as d:
+                base = Path(d)
+                sung, wind = base/"sung", base/"wind"
+                sung.mkdir()
+                wind.mkdir()
+                notes = [(0,8,62), (8,12,65), (20,11,62)]
+                tune = [(1,5,77), (6,8,80), (16,8,76), (24,7,79)]
+                e, paths, voice, _ = self.recording(sung, shift, pulse, notes, False)
+                _, _, flute, _ = self.recording(wind, shift, pulse, tune, True)
+                a, sr = sf.read(voice)
+                b, _ = sf.read(flute)
+                mix = base/"duet.wav"
+                sf.write(mix, np.clip(a+b,-1,1), sr)
+                paths["other"] = flute
+                dur = e["duration_seconds"]
+                transcribe_foreground(e,paths,mix,{},[(dur*f,0.94) for f in (0.2,0.5,0.8)])
+                score=empty_score(e,"Duet")
+                arrange_bars(score,e,1,len(e["bars"]))
+                lead=sound_events(score,"Lead")
+                whistled=sound_events(score,"Whistle")
+                self.assertTrue(any(n["pitch"]%12 == (62+shift)%12 for n in lead))
+                self.assertTrue(any(n["pitch"]%12 == (80+shift)%12 for n in whistled))
+                self.assertTrue(any(l["start"]<w["end"] and l["end"]>w["start"] and
+                                    l["pitch"]%12 != w["pitch"]%12 for l in lead for w in whistled))
+
     def test_evaluation_reports_extras_misses_and_early_attacks_at_a_split(self):
         from vibacappella.melody_evaluation import compare_melodies, score_part
         from vibacappella.music import note

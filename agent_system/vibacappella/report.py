@@ -48,9 +48,14 @@ def create_report(store, root, *, lead_review=None):
     phrase_review = (root/"phrase-readback.json").is_file()
     if phrase_review:
         report["phrase_readback"] = "phrase-readback.json"
+        if (root/"gesture-review.json").is_file():
+            from .gesture_review import decision_outcomes
+            from .sonority import arrangement_conflicts
+            report["arrangement_conflicts"] = arrangement_conflicts(score, evidence, 1, len(score["bars"]))
+            report["printed_revision_outcomes"] = decision_outcomes(store, score, store.read("agent/phrase-score/readback.json"))
     write_json(root/"review.json", report)
     audio = "mp3" if (root/"audio/Full_Mix.mp3").exists() else "wav"
-    listening = (phrase_controls(store, root, score, audio) if phrase_review else
+    listening = (phrase_controls(store, root, score, audio, report.get("arrangement_conflicts", ())) if phrase_review else
                  controls(store, root, evidence["timing"]["anchors"][0]["seconds"], attack_questions))
     rows = "".join(f'<tr><td>{p}</td><td><a href="scores/{p}.pdf">PDF</a> · <a href="scores/{p}.musicxml">MusicXML</a></td>'
                    f'<td><audio controls preload="none" src="audio/{p}.{audio}"></audio></td>'

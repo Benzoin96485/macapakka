@@ -496,7 +496,7 @@ def emit(line, pitches, ticks, ends, a, b, score, gate, repeats, role, identity)
 
 
 def transcribe_foreground(e, paths, mix, config, tag_frames=None):
-    from .instrument_tags import exposed_flute_regions, flute_frames
+    from .instrument_tags import concurrent_flute_regions, flute_frames, timbre_frames
 
     inferred = []
     old = []
@@ -529,7 +529,10 @@ def transcribe_foreground(e, paths, mix, config, tag_frames=None):
     elif "other" in paths and (tag_frames is not None or config.get("instrument_model_dir")):
         if tag_frames is None:
             tag_frames = flute_frames(paths["other"], config["instrument_model_dir"])
-        regions = exposed_flute_regions(tag_frames, raw_lead, duration)
+        regions = concurrent_flute_regions(tag_frames, raw_lead, duration)
+    vocal_tags = []
+    if regions and stem and "flute" not in paths and config.get("instrument_model_dir") and raw_lead:
+        vocal_tags = timbre_frames(stem, config["instrument_model_dir"])
     if regions:
         flute_sources = {"flute"} if "flute" in paths else {"other", "guitar"}
         candidates = [n for n in old if n["source"] in flute_sources]
@@ -552,6 +555,7 @@ def transcribe_foreground(e, paths, mix, config, tag_frames=None):
     e.setdefault("provenance", {})["foreground"] = dict(
         method="recording-clock melodic decoding",
         flute_regions=regions,
+        vocal_timbre=vocal_tags,
         vocal_views=[name for name in ("lead" if "lead" in paths else "vocals", "vocals_alt") if name in paths],
         flute_identity="provided stem"
         if "flute" in paths

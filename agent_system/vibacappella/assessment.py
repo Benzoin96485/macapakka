@@ -4,9 +4,10 @@ from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree
 
+from .export import sixteenth_symbols
 from .llm import provider_receipt
 from .melody_evaluation import compare_melodies
-from .music import PARTS, playback_seconds, seconds_to_tick, sound_events
+from .music import GRID, PARTS, playback_seconds, seconds_to_tick, sound_events
 from .reduction import audit_foreground
 from .storage import Store, digest, read_json, sha256
 
@@ -37,6 +38,9 @@ def frozen_run(folder):
         review = store.read("agent/phrase-score/readback.json")
         if digest(review) != generation["phrase_review_digest"]:
             raise ValueError("The phrase readback has diverged from the frozen arrangement")
+        if "gesture_review" in review:
+            from .gesture_review import verify_review
+            verify_review(store, score, review)
         if "harmony_review" in review and digest(store.read("agent/phrase-score/harmony-review.json")) != review["harmony_review"]:
             raise ValueError("The harmonic review has diverged from the frozen arrangement")
     return store, score, evidence, generation, validation
@@ -163,6 +167,11 @@ def describe(run):
         reference_score_inputs=generation.get("reference_score_inputs"),
         previous_score_inputs=generation.get("previous_score_inputs"),
         staff_attacks={p: len(sound_events(score, p)) for p in PARTS},
+        sixteenth_attacks={p: sum(n["end"]-n["start"] == GRID for n in sound_events(score, p)) for p in PARTS},
+        printed_sixteenths={
+            p: dict(sum((sixteenth_symbols(bar) for bar in score["score"][p]), Counter())) for p in PARTS
+        },
+        full_bar_rests={p: sum(all(n["pitch"] is None for n in b) for b in score["score"][p]) for p in PARTS},
         warnings=dict(Counter(w["code"] for w in warnings)),
         long_phrases_by_part=dict(Counter(w["part"] for w in warnings if w["code"] == "long_phrase")),
         unison_seconds=validation.get("texture", {}).get("unison_seconds"),

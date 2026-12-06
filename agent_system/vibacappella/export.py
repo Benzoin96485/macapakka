@@ -56,6 +56,23 @@ def fragments(ev):
     return out
 
 
+def sixteenth_symbols(events):
+    """Count what a singer sees, including rests and the short ends of tied longer notes."""
+    from collections import Counter
+
+    counts = Counter()
+    for ev in events:
+        pieces = fragments(ev)
+        if ev["pitch"] is None:
+            kind = "rest"
+        elif len(pieces) > 1 or ev.get("tie_start") or ev.get("tie_stop"):
+            kind = "tied"
+        else:
+            kind = "note"
+        counts[kind] += sum(duration == GRID for _, duration in pieces)
+    return +counts
+
+
 def elem(parent, tag, text=None, **attrs):
     e = ET.SubElement(parent, tag, {k.replace("_", "-"): str(v) for k, v in attrs.items()})
     if text is not None:
@@ -444,6 +461,9 @@ def export_bundle(store, cfg):
                 if digest(harmony_review) != review["harmony_review"]:
                     raise ValueError("The pre-voicing harmonic review differs from the frozen arrangement")
                 write_json(root/"harmony-review.json", harmony_review)
+            if "gesture_review" in review:
+                from .gesture_review import verify_review
+                write_json(root/"gesture-review.json", verify_review(store, score, review))
             write_json(root/"phrase-readback.json", review)
             write_json(root/"arrangement-spec.json", generation["section_plan"])
         if "auditions_digest" in generation:

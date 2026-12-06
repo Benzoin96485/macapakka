@@ -111,7 +111,7 @@ def voice_chord(c, parts, previous, fixed, solo, moving_part=None):
     return min(product(*choices), key=cost)
 
 
-def breaths(cells, score, max_seconds):
+def breaths(cells, score, max_seconds, preserve_sources=False):
     """Place a collective phrase release or stagger a held voice before a beat, preserving the next onset."""
     length = len(cells["Bass"])
     times = [playback_seconds(score, t * GRID) for t in range(length + 1)]
@@ -139,6 +139,7 @@ def breaths(cells, score, max_seconds):
                 a = end - 2
                 if (
                     row[a] is None
+                    or (preserve_sources and row[a].get("source_ids"))
                     or row[a] is not row[end - 1]
                     or row[a]["role"] not in ("harmonic_support", "editorial")
                 ):
@@ -178,6 +179,9 @@ def realize_score(e, plan, title, max_seconds):
         raise ValueError("The phrase score belongs to different recording evidence")
     playback, printed = recording_clock(e)
     e = notation_view(e)
+    from .vocal_gestures import join_unaccented, section_keyboard
+
+    gestures = e["score_material"].get("version", 1) >= 4
     measured_bass = e["score_material"].get("version", 1) >= 2
     rows = plan["bars"]
     harmonies = chart(e, rows)
@@ -214,12 +218,20 @@ def realize_score(e, plan, title, max_seconds):
                 if tones and tones[-1]["pitch"] == pitch:
                     tones[-1]["end_tick"] = stop
                 else:
-                    tones.append(dict(start_tick=b["start_tick"], end_tick=stop, pitch=pitch, source_ids=[]))
+                    tones.append(
+                        dict(
+                            start_tick=b["start_tick"],
+                            end_tick=stop,
+                            pitch=pitch,
+                            source_ids=[],
+                        )
+                    )
             place_line(cells[singer], tones, singer, "harmonic_support")
     ends = [h["end_tick"] // GRID for h in harmonies]
     previous = list(HOME)
     lookup = {n["id"]: n for n in e["notes"]}
     picked = set()
+    pulses = {p: set() for p in CHOIR}
     for section, scene in zip(e["performance_sections"], plan["scenes"], strict=True):
         first, last = section["bars"]
         if scene["first"] != first:
@@ -229,7 +241,36 @@ def realize_score(e, plan, title, max_seconds):
         score["section_directions"][str(first)] = dict(
             scene, bars=[first, last], mode="anchored", pace="measured"
         )
-        keyboard = e["score_material"]["keyboard"].get(str(first))
+        keyboard = section_keyboard(e, first, scene)
+        if gestures and not keyboard:
+            underlay = []
+            for k in plan["vocal_edits"]:
+                op = options[k]
+                if (
+                    op["kind"] != "underlay"
+                    or op["original"] not in score["source_roles"]
+                    or not first <= op["bar"] <= last
+                ):
+                    continue
+                if op["end"] - op["start"] >= 2:
+                    underlay.append(
+                        dict(
+                            start_tick=op["start"] * GRID,
+                            end_tick=op["end"] * GRID,
+                            pitch=op["pitch"],
+                            source_ids=[op["original"]],
+                        )
+                    )
+            singer = scene["inner"]
+            available = [
+                n for n in underlay if not any(cells[singer][n["start_tick"] // GRID : n["end_tick"] // GRID])
+            ]
+            place_line(
+                cells[singer],
+                sorted(available, key=lambda n: n["start_tick"]),
+                singer,
+                "vocal_backing",
+            )
         acoustic_span = set()
         outlined_bass = False
         if keyboard and measured_bass:
@@ -250,10 +291,20 @@ def realize_score(e, plan, title, max_seconds):
             }
             outlined_bass = len(foot_bars) * 2 >= len(bars)
         if keyboard:
-            for lane, part in (("top", scene["top"]), ("inner", scene["inner"]), ("foot", "Bass")):
+            for lane, part in (
+                ("top", scene["top"]),
+                ("inner", scene["inner"]),
+                ("foot", "Bass"),
+            ):
                 # Source identity follows the actual contributing observations.
                 events = keyboard[lane]
-                place_line(cells[part], events, part, "instrumental_line", scene.get("low_bass", False))
+                place_line(
+                    cells[part],
+                    events,
+                    part,
+                    "instrumental_line",
+                    scene.get("low_bass", False),
+                )
         elif section["role"] == "vocalise":
             motif = e["ensemble_phrasing"]["motifs"].get(str(first), {})
             if motif.get("material"):
@@ -317,7 +368,8 @@ def realize_score(e, plan, title, max_seconds):
                 ):
                     before = defining_pcs(previous_chord)
                     mover = next(
-                        (i for i, p in enumerate(UPPER) if p in active and previous[i] % 12 in before), None
+                        (i for i, p in enumerate(UPPER) if p in active and previous[i] % 12 in before),
+                        None,
                     )
                 pitches = voice_chord(c, active, previous, fixed, solo, mover)
                 for i, part in enumerate(CHOIR):
@@ -332,6 +384,7 @@ def realize_score(e, plan, title, max_seconds):
                         "Bass" if scene["texture"] == "pulse" else scene["inner"]
                     ):
                         join = False
+                        pulses[part].add(a)
                     ev = (
                         prior
                         if join
@@ -358,13 +411,20 @@ def realize_score(e, plan, title, max_seconds):
                     pos = base + h["at"]
                     if pos < stop:
                         cells["VP"][pos] = event(
-                            DRUMS[h["kind"]], "vp_editorial", 65 if h["kind"] == "K" else 56, h["kind"]
+                            DRUMS[h["kind"]],
+                            "vp_editorial",
+                            65 if h["kind"] == "K" else 56,
+                            h["kind"],
                         )
         if keyboard:
             picked.update(
                 k for values in keyboard.values() for n in values for k in n["source_ids"] if k in lookup
             )
-    breaths(cells, score, max_seconds)
+    if gestures:
+        edges = {bar["start_tick"] // GRID for bar in e["bars"]}
+        for part in CHOIR:
+            join_unaccented(cells[part], edges, pulses[part])
+    breaths(cells, score, max_seconds, preserve_sources=gestures)
     write_staves(score, cells)
     score["keyboard_sources"] = sorted(picked)
     return score
@@ -394,16 +454,30 @@ def audit_reading(score, e, first, last, whistle_confidence):
         differences[part] = len(expected ^ actual)
     onset = {p: {n["start"]: n for n in sound_events(score, p)} for p in CHOIR}
     layers = {k: dict(expected=0, sounding=0) for k in ("top", "inner", "foot")}
-    for key, assigned in e["score_material"]["keyboard"].items():
+    from .vocal_gestures import section_keyboard
+
+    gestures = e["score_material"].get("version", 1) >= 4
+    for key in e["score_material"]["keyboard"]:
         scene = score["section_directions"][key]
-        for lane, part in (("top", scene["top"]), ("inner", scene["inner"]), ("foot", "Bass")):
+        assigned = section_keyboard(e, key, scene)
+        for lane, part in (
+            ("top", scene["top"]),
+            ("inner", scene["inner"]),
+            ("foot", "Bass"),
+        ):
             for n in assigned[lane]:
                 t = n["start_tick"]
                 if lo <= t < hi:
                     layers[lane]["expected"] += 1
                     got = onset[part].get(t)
+                    if gestures and got is None:
+                        got = next(
+                            (v for v in onset[part].values() if v["start"] <= t < v["end"]),
+                            None,
+                        )
                     if (
                         got
+                        and (not gestures or got["end"] >= n["end_tick"])
                         and got["pitch"] % 12 == n["pitch"] % 12
                         and set(got["source_ids"]) & set(n["source_ids"])
                     ):

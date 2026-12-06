@@ -2,7 +2,7 @@
 
 Generate **Lead + SATB + VP + Whistle** full scores, individual parts, and rehearsal tracks from recordings using local music-analysis tools and an API LLM. The reusable source is independent of EYKM's form, key, and 3/4 meter; historical fixed chord tables are not used as a general arranger.
 
-New recordings use the [recording arranger](docs/RECORDING_REDUCTION.md). The director assigns each exposed keyboard line, writes harmony and vocal figures, and reviews the rendered ensemble phrase by phrase. Singers can switch between the original and the two readings at the same bar. Lead and SATB use acoustic grand piano, whistle uses flute and VP uses percussion. [EYKM 听审反馈、总谱与两首完整试听](docs/PHRASE_SCORE_EVALUATION.md)
+New recordings use the [recording arranger](docs/RECORDING_REDUCTION.md). The director assigns each exposed keyboard line, writes harmony and vocal figures, and reviews the rendered ensemble phrase by phrase. Singers can switch between the original, the first reading, the alternative and the released mix at the same bar. Lead and SATB use acoustic grand piano, whistle uses flute and VP uses percussion. [EYKM 最新总谱、完整试听及第二轮听审结果](docs/VOCAL_GESTURE_EVALUATION.md) · [前一版与 How Far I’ll Go](docs/PHRASE_SCORE_EVALUATION.md)
 
 For an earlier session, `arrangement.engine = "composer"` selects the [authored phrase score](docs/PHRASE_SCORE.md) and `"ensemble"` selects the [ensemble arranger](docs/ENSEMBLE_ARRANGER.md). The `ask-recording` command can probe the recording behind a saved score.
 

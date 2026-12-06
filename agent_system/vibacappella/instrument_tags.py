@@ -1,4 +1,4 @@
-"""Identify exposed flute passages from a local AudioSet AST model and vocal gaps."""
+"""Identify instrumental timbre independently of simultaneous singing."""
 
 from pathlib import Path
 
@@ -6,7 +6,7 @@ import numpy as np
 from scipy.special import expit
 
 
-def flute_frames(path, model_dir):
+def timbre_frames(path, model_dir):
     import json
     import librosa
     import onnxruntime as ort
@@ -17,7 +17,11 @@ def flute_frames(path, model_dir):
     model = next(
         (
             p
-            for p in (root / "model_quantized.onnx", root / "onnx/model_quantized.onnx", root / "model.onnx")
+            for p in (
+                root / "model_quantized.onnx",
+                root / "onnx/model_quantized.onnx",
+                root / "model.onnx",
+            )
             if p.is_file()
         ),
         None,
@@ -25,7 +29,21 @@ def flute_frames(path, model_dir):
     if model is None:
         raise ValueError("instrument_model_dir needs the AudioSet AST ONNX model and its two JSON configs")
     labels = json.loads((root / "config.json").read_text())["id2label"]
-    index = next(int(k) for k, label in labels.items() if label.casefold() == "flute")
+    flute = next(int(k) for k, label in labels.items() if label.casefold() == "flute")
+    voice = [
+        int(k)
+        for k, label in labels.items()
+        if label.casefold()
+        in {
+            "singing",
+            "female singing",
+            "male singing",
+            "choir",
+            "humming",
+            "chant",
+            "vocal music",
+        }
+    ]
     config = json.loads((root / "preprocessor_config.json").read_text())
     sr = config["sampling_rate"]
     audio, _ = librosa.load(path, sr=sr, mono=True)
@@ -42,13 +60,41 @@ def flute_frames(path, model_dir):
         y = np.pad(y, (0, 10 * sr - len(y)))
         x = torch.from_numpy(y[None] * min(8.0, 0.65 / max(0.001, np.max(np.abs(y)))))
         mel = torchaudio.compliance.kaldi.fbank(
-            x, sample_frequency=sr, window_type="hanning", num_mel_bins=config["num_mel_bins"]
+            x,
+            sample_frequency=sr,
+            window_type="hanning",
+            num_mel_bins=config["num_mel_bins"],
         )
         mel = torch.nn.functional.pad(mel, (0, 0, 0, config["max_length"] - len(mel)))
         value = (mel.numpy() - config["mean"]) / (2 * config["std"])
         logits = session.run(None, {session.get_inputs()[0].name: value[None]})[0]
-        frames.append((float(center), float(expit(logits[0, index]))))
+        probability = expit(logits[0])
+        frames.append(
+            (
+                float(center),
+                float(probability[flute]),
+                max((float(probability[k]) for k in voice), default=0.0),
+            )
+        )
     return frames
+
+
+def flute_frames(path, model_dir):
+    return [(t, flute) for t, flute, _ in timbre_frames(path, model_dir)]
+
+
+def concurrent_flute_regions(frames, lead, duration):
+    """Use a clean exposed phrase's boundaries when available, and admit independent wind in a duet."""
+    full = exposed_flute_regions(frames, [], duration)
+    exposed = exposed_flute_regions(frames, lead, duration)
+    result = []
+    for a, b, confidence in full:
+        clean = [r for r in exposed if a <= r[0] < r[1] <= b]
+        if sum(y - x for x, y, _ in clean) >= 0.75 * (b - a):
+            result.extend(clean)
+        else:
+            result.append((a, b, confidence))
+    return result
 
 
 def exposed_flute_regions(frames, lead, duration, threshold=0.80):

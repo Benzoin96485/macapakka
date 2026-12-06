@@ -280,6 +280,10 @@ def main():
              duration_seconds=info.duration, timing=timing, bars=bars, notes=notes, drums=drums,
              alerts=alerts+timing_alerts, provenance={"stems": provenance, "transcriber": ac["transcriber"],
              "human_review": False, "separation": ac["separation"]})
+    if cfg["arrangement"].get("engine") == "reduction" and not any(ac.get(k) for k in ("timing_file", "tempo", "first_downbeat_seconds")):
+        from .source_pulse import reconcile_downbeats
+        e["timing"], e["bars"], changes = reconcile_downbeats(timing, bars, drums)
+        e["provenance"]["downbeat_reconciliation"] = changes
     from .recording_harmony import chord_chart
     e["harmonies"] = chord_chart(e, paths, inp)
     from .ensemble_harmony import chord_guides, decode
@@ -300,13 +304,13 @@ def main():
         e["composition_format"] = "recording-score/2"
     e["provenance"]["analysis_code"] = {name:sha256(Path(__file__).with_name(name+".py")) for name in (
         "audio_worker","performance_clock","recording_harmony","recording_sections","acoustic_attacks",
-        "foreground","melody_features","instrument_tags","game","ensemble_harmony","ensemble_phrases",
+        "foreground","melody_features","instrument_tags","game","ensemble_harmony","ensemble_phrases","source_pulse",
         *(("score_material", "registered_lines", "rehearsal_clock", "lead_audio", "lead_review", "probe_worker") if "score_material" in e else ()))}
     if not e["provenance"]["foreground"]["flute_regions"]:
         e["alerts"].append("No attributable flute passage. A supplied flute stem or the local AudioSet instrument model can identify whistle material.")
     check_evidence(e)
     store.write("evidence.json", e)
-    print(f"Evidence complete: {len(notes)} notes, {len(bars)} bars", flush=True)
+    print(f"Evidence complete: {len(notes)} notes, {len(e['bars'])} bars", flush=True)
 
 
 if __name__ == "__main__":

@@ -86,6 +86,32 @@ class PhraseReadingTests(unittest.TestCase):
                 broken["harmonies"].pop()
                 self.assertFalse(validate(broken, e)["passed"])
 
+    def test_rendered_block_chord_must_keep_the_reported_bass_and_top(self):
+        for transpose, tempo in ((0,0.48),(2,0.71)):
+            e,plan=self.materials(transpose,tempo)
+            e["score_material"]["version"]=4
+            spans = {"top":[(1,2,67),(2,4,72)], "inner":[(1,4,64)], "foot":[(0,4,48)]}
+            layers={}
+            for lane, notes in spans.items():
+                layers[lane]=[]
+                for a,b,pitch in notes:
+                    pitch+=transpose
+                    ident=f"p-{a}-{pitch}"
+                    e["notes"].append(dict(id=ident,role="candidate",source="piano",instrument="piano",pitch=pitch,
+                                           start=tick_to_seconds(e,a*GRID),end=tick_to_seconds(e,b*GRID),confidence=0.85))
+                    layers[lane].append(dict(start_tick=a*GRID,end_tick=b*GRID,pitch=pitch,source_ids=[ident],strength=0.85))
+            e["score_material"]["keyboard"]["1"]=layers
+            plan["scenes"][0]["keyboard"]="block"
+            plan["evidence_digest"]=digest(e)
+            score=realize(e,plan,"Roll")
+            result=validate(score,e)
+            self.assertEqual(result["errors"],[])
+            printed=score["score"]["Soprano"][0][0]
+            self.assertEqual(printed["pitch"]%12,transpose)
+            self.assertEqual(printed["offset"],0)
+            printed["pitch"]+=1
+            self.assertIn("missing_keyboard_layer",{r["code"] for r in validate(score,e)["errors"]})
+
     def test_stable_tempo_change_survives_beat_jitter(self):
         bars = [
             dict(number=i + 1, start_tick=i * 1440, duration_ticks=1440, numerator=3, denominator=4)

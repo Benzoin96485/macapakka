@@ -10,10 +10,23 @@ from .harmonic_reading import FORMAT, check_reading, pedal_movements, rank_triad
 from .music import DRUMS, GRID, NAMES, PARTS, seconds_to_tick, singing_range
 from .recording_tools import RecordingTools
 from .rehearsal_clock import notation_view
-from .storage import command, digest, worker_env
+from .storage import digest
 from .tool_dialogue import request
 from .vocal_reading import vocal_options
 from .vocal_score import UPPER, confirm_scene, realize_score
+from .gesture_review import (
+    alternative_reading,
+    by_bar,
+    choose_take,
+    compare_bar,
+    render_reading,
+)
+from .vocal_gestures import (
+    TREATMENTS,
+    section_keyboard,
+    singable_readings,
+    typical_subdivision,
+)
 
 HIT = record(at=INTEGER, kind=choice(*DRUMS))
 SCENE = record(
@@ -34,6 +47,15 @@ Use a slash only for a persistently evidenced structural bass. An isolated melod
 Every bar reading begins at 0. Optional figures are actual accompaniment notes in MIDI pitch, S 60–76, A 55–74, T 48–69.
 Write them for a specific audible independent line, suspension or a musically connected answer. Leave figures empty where the cast suffices.
 Lead, top, inner and bass observations are in the original recording's time. The rehearsal clock is separate."""
+
+
+VOCAL_STYLE = """Read the phrase as singers. A piano roll normally has one collective consonant and sustained
+chord members. Let the top contour, structural low note, distinct melodic arpeggios and the arrival in a new key speak.
+Compare observed note lengths with the phrase's pulse. Use a new subdivision when a real motif, a syllable or an
+independent recorded attack justifies singing it. Sustain common tones across chord labels. Test the actual bass
+against the slowest changing fundamentals and the soprano against the preceding and following phrase.
+Give an upper singer a connected line or a musically timed rest. Underlay decisions place a wordless countervoice
+under an identified wind solo. Keep a genuine simultaneous lyric on Lead and the wind tune on Whistle."""
 
 
 def named(profile, top):
@@ -59,7 +81,16 @@ class PhraseEvidence:
             if not bar or t >= e["timing"]["anchors"][-1]["tick"] // GRID:
                 continue
             if (
-                n["source"] in ("piano", "guitar", "other", "bass", "accompaniment", "lead", "flute")
+                n["source"]
+                in (
+                    "piano",
+                    "guitar",
+                    "other",
+                    "bass",
+                    "accompaniment",
+                    "lead",
+                    "flute",
+                )
                 and n["confidence"] >= 0.4
             ):
                 self.instrument[bar].append((t - self.starts[bar - 1], n))
@@ -87,7 +118,8 @@ class PhraseEvidence:
                 vocal_attacks=" ".join(f"{at}:{p}" for at, p in lead),
             )
             movement = pedal_movements(
-                row, [(at, n["pitch"] % 12) for at, n in notes if n["source"] == "piano"]
+                row,
+                [(at, n["pitch"] % 12) for at, n in notes if n["source"] == "piano"],
             )
             if movement:
                 self.compact[num]["possible_pedal_motion"] = movement
@@ -95,7 +127,13 @@ class PhraseEvidence:
                 bar=num,
                 sixteenths=[[named(prof, 6) for prof in cell] for cell in row],
                 attacks=[
-                    [at, n["source"], pitched(n["pitch"]), round(n["end"] - n["start"], 2), n["id"]]
+                    [
+                        at,
+                        n["source"],
+                        pitched(n["pitch"]),
+                        round(n["end"] - n["start"], 2),
+                        n["id"],
+                    ]
                     for at, n in notes
                 ],
             )
@@ -187,11 +225,42 @@ or transcribe an excerpt. Readings are acoustic observations, not proof of instr
         self.recording, self.data = recording, data
         self.recent, self.stage_calls = [], {}
         self.identity = recording.signature()
+        if data.e["score_material"].get("version", 1) >= 4:
+            self.max_probes = 3
+            self.per_tool_limits = {"inspect_passage": 1}
+            self.guidance = (
+                "Your brief already includes register peaks. One detailed register lookup is available. "
+                "Use the remaining observations to transcribe uncertain attacks, check a pitch against "
+                "the recording, or inspect the actual score."
+            )
+
+    def reserve_for_completion(self, label):
+        """Reserve one submission per remaining phrase and a final evidence check before optional probes."""
+        if self.data.e["score_material"].get("version", 1) < 4 or "-" not in label:
+            return 0
+        stage, number = label.split("-", 1)
+        if not number.isdigit():
+            return 0
+        sections = self.data.e["performance_sections"]
+        remaining = sum(s["bars"][1] >= int(number) for s in sections)
+        groups = (len(sections)+1)//2
+        harmony = (len(self.data.e["bars"])+11)//12
+        # The reserve includes the complete written phrase, acoustic profiles and schema in each submission.
+        if stage == "transcribe":
+            return 4800*remaining + 5800*harmony + 7200*groups + 23000
+        if stage == "readback":
+            return 7200*((remaining+1)//2) + 23000
+        return 0
 
     def context(self):
         return {
             "views": self.recording.views,
-            "profile_columns": ["accompaniment low", "accompaniment mid", "keyboard mid", "bass low"],
+            "profile_columns": [
+                "accompaniment low",
+                "accompaniment mid",
+                "keyboard mid",
+                "bass low",
+            ],
         }
 
     def signature(self):
@@ -418,6 +487,9 @@ def direct(client, store, cfg, e):
     tools = PassageTools(recording, book)
     sections = e["performance_sections"]
     bars = e["bars"]
+    modern = e["score_material"].get("version", 1) >= 4
+    scene_schema = record(**SCENE["properties"], keyboard=choice(*TREATMENTS)) if modern else SCENE
+    style = VOCAL_STYLE if modern else ""
     overview = []
     for s in sections:
         first = s["bars"][0]
@@ -434,6 +506,17 @@ def direct(client, store, cfg, e):
                 meter=[bars[first - 1]["numerator"], bars[first - 1]["denominator"]],
             )
         )
+    if modern:
+        for section, entry in zip(sections, overview, strict=True):
+            key = section["bars"][0]
+            entry["typical_minimum_cells"] = typical_subdivision(e)
+            if str(key) in e["score_material"]["keyboard"]:
+                entry["keyboard_takes"] = {
+                    name: {
+                        lane: len(vals) for lane, vals in section_keyboard(e, key, {"keyboard": name}).items()
+                    }
+                    for name in TREATMENTS
+                }
     scenes = []
     for ix in range(0, len(sections), 12):
         batch = sections[ix : ix + 12]
@@ -454,9 +537,17 @@ def direct(client, store, cfg, e):
             "sustained singers during instrumental phrases and the desired accompanying singers during sung phrases. "
             "Bass has its own staff. Choose held, pulse, or lift articulation. Author a repeatable one-bar VP pattern "
             "as ordered {at,kind} in sixteenths for the measured meter, or [] for silence. Use an intelligible downbeat and "
-            "a recurring contrasting accent using the observed drum phases offset:kind(votes/bars); let the solo and meter govern simplification. Only drum-active passages will use it. Consider phrase seams and modulations.",
+            "a recurring contrasting accent using the observed drum phases offset:kind(votes/bars); let the solo and meter govern simplification. Only drum-active passages will use it. Consider phrase seams and modulations."
+            + (
+                (
+                    " Choose keyboard=block for rolled harmony, outline to retain a moving tune, articulated for a distinct faster figure. "
+                    + style
+                )
+                if modern
+                else ""
+            ),
             dict(form=overview, requested=overview[ix : ix + 12], prior=scenes[-2:]),
-            {"scenes": array(SCENE)},
+            {"scenes": array(scene_schema)},
             check,
         )
         scenes.extend(answer["scenes"])
@@ -487,6 +578,18 @@ def direct(client, store, cfg, e):
             following=book.compact.get(last + 1, {}).get("half_beats", [])[:1],
             vocal_decisions=decision_evidence(legal),
         )
+        if modern:
+            for compact in context["bars"]:
+                n = compact["bar"]
+                peaks = book.register_peaks(n)
+                compact["register"] = {
+                    name: peaks[name] for name in ("guitar", "accompaniment") if name in peaks
+                }
+                compact["wind"] = " ".join(
+                    f"{at}:{pitched(note['pitch'])}"
+                    for at, note in book.instrument[n]
+                    if note["role"] == "flute"
+                )
         answer = request(
             client,
             store,
@@ -498,7 +601,8 @@ def direct(client, store, cfg, e):
             "upper note moves under a stationary root, inspect the individual attacks if the half-beat profile blurs them. "
             "Read the whole vocal phrase. Apply or retract the listed vocal decisions when supported by independent attacks, "
             "syllables, continuous pitches and rests. Defaults are already active. Empty lists preserve them. "
-            + GRAMMAR,
+            + GRAMMAR
+            + style,
             context,
             fields,
             check,
@@ -515,23 +619,27 @@ def direct(client, store, cfg, e):
         plan["pedal_lines"] = lines_over_pedals(e, plan["bars"])
         apply_pedals(plan["bars"], plan["pedal_lines"])
         plan["isolated_figure_review"] = connected_figures(book, plan)
+    if modern:
+        plan["singing_revisions"] = singable_readings(book, plan)
     arr = cfg["arrangement"]
     draft = realize_score(e, plan, arr["title"], arr["max_phrase_seconds"])
     store.write("agent/phrase-score/first-reading.json", plan)
-    store.write("work/phrase-readback/score.json", draft)
-    command(
-        [cfg["render"]["python"], "-m", "vibacappella.phrase_audio", str(store.root)],
-        store.path("logs/first-reading-audio.log"),
-        cfg["render"]["timeout_seconds"],
-        worker_env(),
-        [cfg["llm"]["api_key_env"]],
-    )
-    measured = store.read("work/phrase-readback/measured.json")
-    if measured["score"] != digest(draft):
-        raise ValueError("The readback waveform belongs to another score")
+    measured = render_reading(store, cfg, draft, "phrase-readback")
+    alternatives = {}
+    if modern:
+        alternate = alternative_reading(plan, e)
+        alt_score = realize_score(e, alternate, arr["title"], arr["max_phrase_seconds"])
+        alt_mix = render_reading(store, cfg, alt_score, "phrase-alternative")
+        left, right = by_bar(draft), by_bar(alt_score)
+        alternatives = {
+            i + 1: compare_bar(draft, alt_score, left, right, measured, alt_mix, i) for i in range(len(bars))
+        }
     for n, detail in book.details.items():
         detail["audible"] = {name: rows[n - 1] for name, rows in measured["measured"].items()}
-    recording.set_scores(first_reading=draft)
+    recording.set_scores(first_reading=draft, **({"alternative": alt_score} if modern else {}))
+    if modern:
+        from .sonority import arrangement_conflicts
+        conflicts = arrangement_conflicts(draft, e, 1, len(bars))
     final = deepcopy(plan)
     reviews = []
     for ix in range(0, len(sections), 2):
@@ -553,6 +661,9 @@ def direct(client, store, cfg, e):
                 used.add(key)
                 l, r = permitted[key]
                 confirm_scene(scene, bars[l - 1 : r])
+            selected = answer.get("use_alternate", [])
+            if len(set(selected)) != len(selected) or set(selected) - permitted.keys():
+                raise ValueError("Choose distinct first bars of the offered alternative phrases")
             chosen_edits(edits, answer, legal)
 
         answer = request(
@@ -568,8 +679,41 @@ def direct(client, store, cfg, e):
             "the existing vocal decisions. Audible arrays are spectral attack strengths 0–9 for each sixteenth, "
             "measured in the original and an actual piano rehearsal render, aligned by musical position. The passage "
             "tool also has each individual printed singer's render measurements. Give a short checkable verdict. "
-            + GRAMMAR,
+            + GRAMMAR
+            + style
+            + (
+                " Compare the two rendered takes. use_alternate takes an entire phrase by its first bar;"
+                " replacements then override that take. Check flagged sustained chromatic bass and same-register "
+                "pitch evidence before accepting a harmony or an authored fill. Prefer fewer unnecessary consonants while keeping useful lines."
+                if modern
+                else ""
+            ),
             dict(
+                **(
+                    {
+                        "alternative": [
+                            dict(
+                                bar=n,
+                                written=alternatives[n]["written_changes"],
+                                short=[len(alternatives[n][v]["short"]) for v in ("before", "after")],
+                                S_rest=[
+                                    ("Soprano" in alternatives[n][v]["empty"]) for v in ("before", "after")
+                                ],
+                                mixed_attacks="".join(
+                                    map(
+                                        str,
+                                        alt_mix["measured"]["Full_Mix"][n - 1]["attacks"],
+                                    )
+                                ),
+                            )
+                            for n in range(first, last + 1)
+                        ],
+                        "alternative_cast": alternate["scenes"][ix : ix + 2],
+                        "written_pitch_conflicts": [r for r in conflicts if first <= r["bar"] <= last],
+                    }
+                    if modern
+                    else {}
+                ),
                 cast=scenes[ix : ix + 2],
                 original=[book.review(n) for n in range(first, last + 1)],
                 written=written_bars(draft, max(1, first - 1), min(len(bars), last + 1)),
@@ -592,7 +736,8 @@ def direct(client, store, cfg, e):
             ),
             dict(
                 replace_bars=array(BAR),
-                replace_scenes=array(SCENE),
+                replace_scenes=array(scene_schema),
+                **({"use_alternate": array(INTEGER)} if modern else {}),
                 apply=array(STRING),
                 retract=array(STRING),
                 reason=STRING,
@@ -600,6 +745,8 @@ def direct(client, store, cfg, e):
             verify,
             tools,
         )
+        for key in answer.get("use_alternate", []):
+            choose_take(final, alternate, sections, key)
         for row in answer["replace_bars"]:
             final["bars"][row["bar"] - 1] = row
         for scene in answer["replace_scenes"]:
@@ -612,9 +759,120 @@ def direct(client, store, cfg, e):
     if e["score_material"].get("registers"):
         final["isolated_figure_review"] += connected_figures(book, final)
     final["vocal_edits"] = sorted(edits)
+    extra = {}
+    if modern:
+        final["singing_revisions"] += singable_readings(book, final)
+        candidate = realize_score(e, final, arr["title"], arr["max_phrase_seconds"])
+        current_mix = render_reading(store, cfg, candidate, "phrase-review")
+        current = by_bar(candidate)
+        post_edit_conflicts = arrangement_conflicts(candidate, e, 1, len(bars))
+        alternate_conflicts = arrangement_conflicts(alt_score, e, 1, len(bars))
+        # The last reader sees only risk-bearing passages, with context and the measured alternative.
+        risk = []
+        for sect in sections:
+            a, z = sect["bars"]
+            rows = current[a - 1 : z]
+            burden = sum(2 * len(r["short"]) + len(r["offbeat"]) + len(r["leaps"]) for r in rows)
+            burden += sum(v.get("tied", 0) + v.get("rest", 0)
+                          for r in rows for v in r.get("printed_sixteenths", {}).values())
+            burden += sum("Soprano" in r["empty"] for r in rows) if z - a >= 2 else 0
+            pitch_count = sum(a <= issue["bar"] <= z for issue in post_edit_conflicts)
+            if burden or pitch_count:
+                risk.append(((pitch_count, burden), a, z))
+        targets = sorted(sorted(risk, reverse=True)[:5], key=lambda x: x[1])
+        selected = []
+        if targets:
+
+            def check_final(answer):
+                selected = answer["use_alternate"]
+                if len(set(selected)) != len(selected) or set(selected) - {a for _, a, _ in targets}:
+                    raise ValueError("Choose only an offered phrase start")
+
+            contexts = []
+            for _, a, z in targets:
+                contexts.append(
+                    dict(
+                        span=[a, z],
+                        original=[book.review(i) for i in range(a, z + 1)],
+                        current=written_bars(candidate, a, z),
+                        alternative=written_bars(alt_score, a, z),
+                        current_pitch_conflicts=[r for r in post_edit_conflicts if a <= r["bar"] <= z],
+                        alternative_pitch_conflicts=[r for r in alternate_conflicts if a <= r["bar"] <= z],
+                        observations=[
+                            dict(
+                                bar=i,
+                                issue=current[i - 1],
+                                mix=[
+                                    "".join(
+                                        map(
+                                            str,
+                                            m["measured"]["Full_Mix"][i - 1]["attacks"],
+                                        )
+                                    )
+                                    for m in (current_mix, alt_mix)
+                                ],
+                                recording="".join(
+                                    map(
+                                        str,
+                                        current_mix["measured"]["original"][i - 1]["attacks"],
+                                    )
+                                ),
+                            )
+                            for i in range(a, z + 1)
+                        ],
+                    )
+                )
+            answer = request(
+                client,
+                store,
+                "verify-gestures",
+                "Compare the actual post-edit score and its measured rehearsal with the alternative. "
+                "Preserve the source tune and modulation. Select the alternate only for an improvement over "
+                "the current sung phrase. Explain any remaining flagged pitch against the source or name it "
+                "in unresolved. " + style,
+                dict(phrases=contexts),
+                dict(use_alternate=array({"type": "integer", "enum": [a for _, a, _ in targets]}),
+                     unresolved=array(STRING)),
+                check_final,
+            )
+            selected = answer["use_alternate"]
+            for key in selected:
+                choose_take(final, alternate, sections, key)
+        else:
+            answer = {"use_alternate": [], "unresolved": []}
+        approved = realize_score(e, final, arr["title"], arr["max_phrase_seconds"]) if selected else candidate
+        final_folder = "phrase-final" if selected else "phrase-review"
+        audible = render_reading(store, cfg, approved, final_folder) if selected else current_mix
+        final_rows = by_bar(approved)
+
+        def receipt(folder, mix):
+            return dict(
+                folder=folder,
+                score=mix["score"],
+                mix=mix["rehearsal_mix"],
+                measurements=digest(mix),
+            )
+
+        feedback = dict(
+            final_score=digest(approved),
+            verification=answer,
+            takes={
+                "first": receipt("phrase-readback", measured),
+                "alternative": receipt("phrase-alternative", alt_mix),
+                "post_edit": receipt("phrase-review", current_mix),
+                "final": receipt(final_folder, audible),
+            },
+            bars=[
+                compare_bar(draft, approved, left, final_rows, measured, audible, i) for i in range(len(bars))
+            ],
+            reviewed_spans=[[a, z] for _, a, z in targets],
+        )
+        store.write("agent/phrase-score/gesture-review.json", feedback)
+        extra["gesture_review"] = digest(feedback)
     store.write(
         "agent/phrase-score/readback.json",
         dict(
+            **extra,
             first_score=digest(draft),
             first_mix=measured["rehearsal_mix"],
             measurements=measured["signature"],

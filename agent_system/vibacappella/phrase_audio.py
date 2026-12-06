@@ -1,5 +1,6 @@
 """Render the first reading and measure its audible attacks on its own rehearsal clock."""
 
+from hashlib import sha256 as pcm_hash
 from pathlib import Path
 import sys
 
@@ -47,12 +48,21 @@ def measure_bars(path, score, clock):
                 rms_db=round(float(20 * np.log10(max(1e-6, np.sqrt(np.mean(levels**2))))), 1),
             )
         )
+    with sf.SoundFile(path) as stream:
+        for bar, row in zip(score["bars"], values, strict=True):
+            a, b = [max(0, min(len(stream), round(clock(score, t) * stream.samplerate)))
+                    for t in (bar["start_tick"], bar["start_tick"] + bar["duration_ticks"])]
+            stream.seek(a)
+            samples = stream.read(b-a, always_2d=True, dtype="float32")
+            row["pcm_digest"] = pcm_hash(samples.tobytes()).hexdigest()
     return values
 
 
-def main(root_name):
+def main(root_name, reading="phrase-readback"):
     store = Store(root_name)
-    dest = store.path("work/phrase-readback")
+    if reading not in ("phrase-readback", "phrase-alternative", "phrase-review", "phrase-final"):
+        raise ValueError("Unknown rehearsal reading")
+    dest = store.path("work/" + reading)
     score = read_json(dest / "score.json")
     cfg = store.read("config.json")
     rc = cfg["render"]
@@ -111,10 +121,11 @@ def main(root_name):
             score=digest(score),
             sources=source_ids,
             rehearsal_mix=sha256(dest / "audio/Full_Mix.wav"),
+            staff_renders={p: sha256(dest / "audio" / (p + ".wav")) for p in PARTS},
             measured=readings,
         ),
     )
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

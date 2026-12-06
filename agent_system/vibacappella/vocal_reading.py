@@ -113,7 +113,11 @@ def vocal_options(e, whistle_min_confidence=0.8):
         measured = case.get("measured_source")
         paired = case.get("paired_detectors", {})
         votes = {
-            k: [v.get("finding"), v.get("semitones_from_reference"), v.get("sustained_across_attack")]
+            k: [
+                v.get("finding"),
+                v.get("semitones_from_reference"),
+                v.get("sustained_across_attack"),
+            ]
             for k, v in case["views"].items()
         }
         if measured and kind in ("pitch", "missing"):
@@ -171,7 +175,15 @@ def vocal_options(e, whistle_min_confidence=0.8):
                 support = evidence["attacks"].get(original, {})
                 if support.get("paired") or support.get("transient") or len(votes) < independent:
                     continue
-            add("omit", a, by_start[a][0], original, "competing silence or held note", False, measured=votes)
+            add(
+                "omit",
+                a,
+                by_start[a][0],
+                original,
+                "competing silence or held note",
+                False,
+                measured=votes,
+            )
     whistle = list(runs(cells["Whistle"]))
     for i, (a, b, n) in enumerate(whistle):
         if e.get("provenance", {}).get("foreground", {}).get("flute_identity") == "provided stem":
@@ -210,6 +222,59 @@ def vocal_options(e, whistle_min_confidence=0.8):
                 same and b - a <= 2,
                 overlap_with_lead=same,
             )
+    if e["score_material"].get("version", 1) >= 4:
+        # Wordless countervoices can accompany a wind solo. Offer reversible casting only
+        # inside sustained, independently identified wind with a sparse lexical context.
+        prov = e.get("provenance", {})
+        lexical = [word for word in prov.get("word_activity", {}).get("intervals", []) if not word["vowel"]]
+        identity = prov.get("foreground", {})
+        tags = identity.get("vocal_timbre", [])
+        for a, b, n in line:
+            source = lookup[n["source_ids"][0]]
+            t = (source["start"] + source["end"]) / 2
+            region = next(
+                (
+                    (x, y)
+                    for x, y, confidence in identity.get("flute_regions", [])
+                    if x <= t <= y and confidence >= whistle_min_confidence
+                ),
+                None,
+            )
+            if not region or not tags or len(lexical) < 6:
+                continue
+            x, y = region
+            # Allow instrumental breaths. In a duet a syllabic entrance and its sustained tail stay on Lead.
+            wind = sum(
+                max(
+                    0,
+                    min(t + 1.5, lookup[v["source_ids"][0]]["end"])
+                    - max(t - 1.5, lookup[v["source_ids"][0]]["start"]),
+                )
+                for _, _, v in whistle
+            )
+            if wind < 0.55 or sum(abs(w["start"] - source["start"]) < 2.2 for w in lexical) >= 3:
+                continue
+            if any(
+                abs(w["start"] - source["start"]) < 0.22 and w["end"] >= source["end"] - 0.09 for w in lexical
+            ):
+                continue
+            _, wind_tag, sung_tag = min(tags, key=lambda v: abs(v[0] - t))
+            if sung_tag < 0.10 and wind_tag < 0.45:
+                continue
+            add(
+                "underlay",
+                a,
+                b,
+                source["id"],
+                "wind solo with a separate wordless vocal candidate",
+                True,
+                pitch=n["pitch"],
+                measured=dict(
+                    wind_seconds=round(wind, 2),
+                    voice_timbre=round(sung_tag, 2),
+                    flute_in_vocal_stem=round(wind_tag, 2),
+                ),
+            )
     return options
 
 
@@ -218,7 +283,10 @@ def apply_vocal_reading(e, cells, options, selected):
         raise ValueError("Unknown or duplicate recording interpretation")
     lookup = {n["id"]: n for n in e["notes"]}
     roles = {}
-    for op in sorted((options[key] for key in selected), key=lambda x: (x["start"], x["kind"])):
+    for op in sorted(
+        (options[key] for key in selected),
+        key=lambda x: (x["kind"] == "underlay", x["start"], x["kind"]),
+    ):
         a, b, kind = op["start"], op["end"], op["kind"]
         row = cells["Whistle" if kind == "wind" else "Lead"]
         original = op["original"]
@@ -248,5 +316,7 @@ def apply_vocal_reading(e, cells, options, selected):
             row[a:b] = [ev] * (b - a)
             roles[src["id"]] = dict(role="lead", reason=op["reason"])
         else:
+            if kind == "underlay":
+                roles[original] = dict(role="backing_candidate", reason=op["reason"])
             row[a:b] = [None] * (b - a)
     return roles

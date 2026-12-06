@@ -2,9 +2,9 @@
 
 from bisect import bisect_right
 from collections import Counter
-from itertools import combinations, pairwise
+from itertools import combinations, groupby, pairwise
 
-from .music import EXPOSED_INTERVALS, sound_events, playback_seconds
+from .music import EXPOSED_INTERVALS, GRID, TPQ, sound_events, playback_seconds
 from .phrasing import CHOIR, PITCHED, UPPER
 
 
@@ -25,6 +25,96 @@ def melodic_function(line, i, chord):
 
 def sonority_summary(report):
     return {k: report[k] for k in ("counts", "close_interval_seconds")}
+
+
+def arrangement_conflicts(score, evidence, start, end):
+    """Find sustained bass/melody semitones and written inflections contradicted in their octave."""
+    from .registered_lines import FIRST_PITCH, LAST_PITCH
+
+    material = evidence.get("score_material", {})
+    harmonies = score["harmonies"]
+    if material.get("version", 1) < 4 or not harmonies:
+        return []
+    stops = [h["end_tick"] for h in harmonies]
+    registers = material.get("registers")
+    issues = []
+
+    def chord_at(tick):
+        segment = harmonies[bisect_right(stops, tick)]
+        return segment["candidates"][segment["selected"]]
+
+    for i in range(start - 1, end):
+        bar = score["bars"][i]
+        base = bar["start_tick"]
+        beat = 4 * TPQ // bar.get("denominator", 4)
+        sounding = {part: [n for n in score["score"][part][i] if n["pitch"] is not None] for part in PITCHED}
+        for bass in sounding["Bass"]:
+            for part in ("Lead", "Whistle"):
+                for melody in sounding[part]:
+                    p, q = bass["pitch"], melody["pitch"]
+                    if (p - q) % 12 not in (1, 11):
+                        continue
+                    lo = base + max(bass["offset"], melody["offset"])
+                    hi = base + min(bass["offset"] + bass["duration"], melody["offset"] + melody["duration"])
+
+                    def covered(tick):
+                        chord = chord_at(tick)
+                        # A written major seventh or an explicit slash bass may explain the interval.
+                        return q % 12 in chord["pcs"] and (
+                            p % 12 in chord["pcs"] or p % 12 == chord["bass_pc"]
+                        )
+
+                    for explained, group in groupby(range(lo, hi, GRID), key=covered):
+                        if explained:
+                            continue
+                        ticks = list(group)
+                        if len(ticks) * GRID >= beat:
+                            issues.append(
+                                dict(
+                                    kind="sustained_bass_chromatic_conflict",
+                                    bar=i + 1,
+                                    tick=ticks[0],
+                                    end_tick=ticks[-1] + GRID,
+                                    parts=["Bass", part],
+                                    pitches=[p, q],
+                                    chord=chord_at(ticks[0])["symbol"],
+                                )
+                            )
+
+        if not registers:
+            continue
+        for part in UPPER:
+            for n in sounding[part]:
+                p, at = n["pitch"], n["offset"]
+                if n["role"] != "editorial" or not FIRST_PITCH <= p <= LAST_PITCH:
+                    continue
+                chord = chord_at(base + at)
+                if p % 12 in chord["pcs"]:
+                    continue
+                for nearby in (p - 1, p + 1):
+                    if not FIRST_PITCH <= nearby <= LAST_PITCH or nearby % 12 not in chord["pcs"]:
+                        continue
+                    votes = {}
+                    for name, frames in registers[i].items():
+                        band = frames[min(len(frames) - 1, 1 + at // beat)]
+                        actual, neighbour = band[p - FIRST_PITCH], band[nearby - FIRST_PITCH]
+                        if neighbour >= max(0.2, 3 * actual, 0.16 * max(band)):
+                            votes[name] = [actual, neighbour]
+                    if len(votes) >= 2:
+                        issues.append(
+                            dict(
+                                kind="unconfirmed_chromatic_note",
+                                bar=i + 1,
+                                tick=base + at,
+                                end_tick=base + at + n["duration"],
+                                part=part,
+                                pitch=p,
+                                measured_neighbour=nearby,
+                                register_levels=votes,
+                                chord=chord["symbol"],
+                            )
+                        )
+    return issues
 
 
 def inspect_sonority(score, evidence, start, end, offset=0, limit=40, sounding=None):
@@ -173,5 +263,7 @@ def inspect_sonority(score, evidence, start, end, offset=0, limit=40, sounding=N
         close_interval_seconds=round(exposed, 3),
         total=len(observations),
         observations=observations[offset : offset + limit],
+        **({"arrangement_conflicts": arrangement_conflicts(score, evidence, start, end)}
+           if evidence.get("score_material", {}).get("version", 1) >= 4 else {}),
         next_offset=offset + limit if offset + limit < len(observations) else None,
     )

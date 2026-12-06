@@ -67,6 +67,54 @@ class SonorityReview(unittest.TestCase):
         )
         self.assertEqual(self.report()["counts"], {"passing": 1, "neighbour": 1, "melody_colour": 1})
 
+    def test_compound_semitone_needs_a_beat_and_can_be_explained_by_the_harmony(self):
+        self.evidence["score_material"] = {"version": 4}
+        for transposition in (0, 3):
+            with self.subTest(transposition=transposition):
+                self.score["harmonies"].clear()
+                root = 7 + transposition
+                chord = [v % 12 for v in (root, root + 4, root + 7)]
+                self.harmony(0, 960, "triad", chord, root)
+                self.harmony(960, 1920, "major seventh", chord + [(root - 1) % 12], root)
+                self.place("Bass", note(42 + transposition, 0, 1920, "harmonic_support"))
+                self.place("Lead", note(67 + transposition, 240, 1680, "lead"))
+                self.place("Whistle", note(79 + transposition, 0, 240, "woodwind"))
+                flags = self.report()["arrangement_conflicts"]
+                self.assertEqual(
+                    [(r["parts"], r["tick"], r["end_tick"]) for r in flags], [(["Bass", "Lead"], 240, 960)]
+                )
+                self.score["harmonies"][0]["candidates"][0]["bass_pc"] = (root - 1) % 12
+                self.assertEqual(self.report()["arrangement_conflicts"], [])
+
+    def test_chromatic_figure_needs_two_views_in_its_own_register_and_beat(self):
+        from vibacappella.registered_lines import FIRST_PITCH, LAST_PITCH
+
+        band = [0.0] * (LAST_PITCH - FIRST_PITCH + 1)
+        for pitch in (61, 68):
+            with self.subTest(pitch=pitch):
+                self.score["harmonies"].clear()
+                self.harmony(0, 1920, "triad", [(pitch + d) % 12 for d in (-1, 3, 6)], (pitch - 1) % 12)
+                self.place("Alto", note(pitch, 480, 480, "editorial"))
+
+                def readings():
+                    return [band.copy() for _ in range(5)]
+
+                views = {s: readings() for s in ("piano", "guitar")}
+                self.evidence["score_material"] = {"version": 4, "registers": [views]}
+                views["piano"][2][pitch - 1 - FIRST_PITCH] = 1.0
+                views["guitar"][1][pitch - 1 - FIRST_PITCH] = 2.0
+                views["guitar"][2][pitch + 11 - FIRST_PITCH] = 1.5
+                self.assertEqual(self.report()["arrangement_conflicts"], [])
+                views["guitar"][2][pitch - 1 - FIRST_PITCH] = 1.5
+                flags = self.report()["arrangement_conflicts"]
+                self.assertEqual(
+                    [(r["part"], r["pitch"], r["measured_neighbour"]) for r in flags],
+                    [("Alto", pitch, pitch - 1)],
+                )
+                self.assertEqual(set(flags[0]["register_levels"]), set(views))
+                self.place("Alto", note(pitch, 480, 480, "instrumental_line"))
+                self.assertEqual(self.report()["arrangement_conflicts"], [])
+
     def test_raw_fills_are_separate_from_replies_motifs_and_declared_counterlines(self):
         self.harmony(0, 1920, "C", [0, 4, 7], 0)
         self.place("Lead", note(72, 0, 6 * GRID, "lead"))

@@ -88,6 +88,23 @@ def render_comparison(scores, cfg, windows, output, revised_output=None):
     return dict(one_pass_seconds=len(pair[0])/SR, revised_pass_seconds=len(pair[1])/SR,gap_seconds=.8,gain=gain)
 
 
+def compare_review_audio(reference, released):
+    """Compare the decoded complete mix across the 16- and 24-bit rehearsal encodings."""
+    import numpy as np
+    import soundfile as sf
+    peak = 0.0
+    with sf.SoundFile(reference) as reviewed, sf.SoundFile(released) as final:
+        if (len(reviewed), reviewed.samplerate, reviewed.channels) != (len(final), final.samplerate, final.channels):
+            raise ValueError("Released mix and reviewed take have different audio timelines")
+        for block in reviewed.blocks(blocksize=65536, dtype="float32", always_2d=True):
+            samples = final.read(len(block), dtype="float32", always_2d=True)
+            peak = max(peak, float(np.max(np.abs(block-samples))))
+        frames = len(final)
+    if peak > 1.1 / 32768:
+        raise ValueError("Released mix differs from the approved rehearsal beyond PCM rounding")
+    return dict(frames=frames, max_sample_error=peak, reviewed_sha256=sha256(reference), released_sha256=sha256(released))
+
+
 def render_audio(score, root, cfg):
     import numpy as np
     import soundfile as sf
@@ -215,7 +232,12 @@ def main():
         command([cfg["render"]["ffprobe"], "-v", "error", "-show_entries", "format=duration", "-of", "json", p], log, 30)
         if abs(float(json.loads(log.read_text())["format"]["duration"])-expected) > .12:
             raise RuntimeError("Encoded MP3 duration mismatch: "+p.name)
-    write_json(root/"render_validation.json", {"passed": True, "conductor_pdf_parts": printed_parts, "wav_files": len(list((root/"audio").glob("*.wav"))),
+    reviewed_mix = {}
+    if (root/"gesture-review.json").is_file() and cfg["render"]["audio_backend"] == "samples":
+        take = store.read("agent/phrase-score/gesture-review.json")["takes"]["final"]
+        reviewed_mix = {"reviewed_mix": compare_review_audio(store.path("work/"+take["folder"]+"/audio/Full_Mix.wav"),
+                                                              root/"audio/Full_Mix.wav")}
+    write_json(root/"render_validation.json", {**reviewed_mix, "passed": True, "conductor_pdf_parts": printed_parts, "wav_files": len(list((root/"audio").glob("*.wav"))),
         "pdf_files": len(list((root/"scores").glob("*.pdf"))), "pdf_backend": cfg["render"]["pdf_backend"],
         "mp3_files": len(list((root/"audio").glob("*.mp3"))),
         "audio_backend": cfg["render"]["audio_backend"], "human_listening_review": False})

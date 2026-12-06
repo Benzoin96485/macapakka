@@ -157,6 +157,11 @@ def recording_clock(e):
                 target = max(center * .55, min(center * 1.40, target))
                 if last is not None:
                     target = max(last / 1.16, min(last * 1.16, target))
+                # A long, exposed release needs time for the sung harmony to ring.
+                # Keep the plateau and its neighbours independent of this isolated hold.
+                if e.get("score_material", {}).get("version", 1) >= 4 and rates[j] < 0.60 * center:
+                    changes.append((bars[j]["start_tick"], round(rates[j], 1)))
+                    continue
                 last = round(target, 1)
                 changes.append((bars[j]["start_tick"], last))
         else:

@@ -392,6 +392,9 @@ def run_recording_arranger(client, store, cfg, e):
         previous = store.read("generation.json")
         if previous.get("score_digest") != digest(score):
             store.write(f"revisions/generation-{previous['score_digest']}.json", previous)
+    if phrase_reading and e["score_material"].get("version", 1) >= 4:
+        from .gesture_review import verify_review
+        verify_review(store, score, store.read("agent/phrase-score/readback.json"))
     store.write("score.json", score)
     from pathlib import Path
 
@@ -403,7 +406,8 @@ def run_recording_arranger(client, store, cfg, e):
             "recording_arranger",
             "ensemble_score",
             *(("phrase_director", "vocal_score", "vocal_reading", "harmonic_reading", "rehearsal_clock", "score_material",
-               "recording_tools", "tool_dialogue", "lead_audio", "lead_review", "probe_worker", "phrase_audio", "registered_lines") if phrase_reading else
+               "recording_tools", "tool_dialogue", "lead_audio", "lead_review", "probe_worker", "phrase_audio", "registered_lines",
+               "vocal_gestures", "gesture_review", "sonority") if phrase_reading else
               ("reduction", "conductor", "tool_dialogue", "lead_review", "lead_audio", "probe_worker") if reduction else
               ("composition", "phrase_score", "rehearsal_clock", "recording_tools", "probe_worker", "tool_dialogue") if isinstance(plan,dict) else ()),
             "agent",

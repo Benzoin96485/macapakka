@@ -64,6 +64,7 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
     offered = probes.schemas() if probes else []
     allowance = client.cfg.get("max_probes_per_stage", 8) if offered else 0
     allowance = min(allowance, getattr(probes, "max_probes", allowance))
+    limits = getattr(probes, "per_tool_limits", {})
     turn_limit = client.cfg.get("max_turns_per_window", 12)
     messages = [
         {"role": "system", "content": instruction + ("\n" + getattr(probes, "guidance", GUIDANCE) if allowance else "")},
@@ -132,7 +133,12 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
     while state["pending"] or state["turns"] < turn_limit:
         if not state["pending"]:
             permit = state["reads"] < allowance and state["turns"] + 1 < turn_limit
-            available = [*offered, final] if permit else [final]
+            def remaining(name):
+                return name not in limits or sum(o["tool"] == name for o in state["observations"]) < limits[name]
+            if permit and hasattr(probes, "reserve_for_completion") and isinstance(client, Client):
+                used = store.read("budget.json")["tokens"] if store.path("budget.json").is_file() else 0
+                permit = client.cfg["max_total_tokens"] - used >= probes.reserve_for_completion(label)
+            available = [s for s in offered if permit and remaining(s["function"]["name"])] + [final]
             if offered and not permit:
                 msgs.append(
                     {
@@ -192,6 +198,8 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
                     return args
                 if not probes or state["reads"] >= allowance or state["turns"] >= turn_limit:
                     raise ValueError(f"Observation budget exhausted. Use {submit}")
+                if name in limits and sum(o["tool"] == name for o in state["observations"]) >= limits[name]:
+                    raise ValueError(f"The {name} reading is already available. Choose a recording measurement or submit.")
                 state["reads"] += 1
                 result = probes.dispatch(name, args)
                 state["observations"].append(summary(name, args, result))

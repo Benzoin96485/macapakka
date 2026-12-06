@@ -195,8 +195,42 @@ def controls(store, root, origin, questions=()):
 </script>"""
 
 
-def phrase_controls(store, root, score, extension):
-    """Match the same musical position in the original and both rendered readings."""
+def pitch_review_controls(score, issues):
+    """Cue each doubtful sonority with the pitch spellings used on the score."""
+    from bisect import bisect_right
+    from html import escape
+    from .export import written_pitch
+
+    if not issues:
+        return ""
+    names = dict(Lead="主唱", Whistle="口哨", Soprano="女高", Alto="女中", Tenor="男高", Bass="男低")
+    stops = [h["end_tick"] for h in score["harmonies"]]
+    keys = [k for k in score.get("rehearsal_marks", []) if "fifths" in k]
+    rows = []
+    for issue in issues:
+        number = issue["bar"]
+        h = score["harmonies"][bisect_right(stops, issue["tick"])]
+        chord = h["candidates"][h["selected"]]
+        key = next((k for k in reversed(keys) if k["bar"] <= number), {})
+
+        def label(pitch):
+            step, alter, octave = written_pitch(pitch, key.get("fifths"), chord, key.get("mode"))
+            return step + {-1: "♭", 0: "", 1: "♯"}[alter] + str(octave)
+
+        if issue["kind"] == "unconfirmed_chromatic_note":
+            description = (f'{names[issue["part"]]} {label(issue["pitch"])}，'
+                           f'两路录音在同一音区更支持 {label(issue["measured_neighbour"])}')
+        else:
+            pair = " 与 ".join(names[part] + " " + label(pitch)
+                               for part, pitch in zip(issue["parts"], issue["pitches"], strict=True))
+            description = pair + " 持续构成半音关系"
+        rows.append(f'<li><button type="button" data-pitch-bar="{number}">第 {number} 小节</button> '
+                    f'{escape(description)}（{escape(chord["symbol"])}）</li>')
+    return "<details><summary>需听审的音高（" + str(len(rows)) + " 处）</summary><ul>" + "".join(rows) + "</ul></details>"
+
+
+def phrase_controls(store, root, score, extension, pitch_conflicts=()):
+    """Match the same musical position in the original and the reviewed rehearsal takes."""
     import json
     import os
     from html import escape
@@ -209,6 +243,10 @@ def phrase_controls(store, root, score, extension):
         ("recording", "原录音", store.path(store.read("state.json")["input"])),
         ("draft", "首稿排练音", store.path("work/phrase-readback/audio/Full_Mix.wav")),
     ]
+    gesture_link = ""
+    if (root / "gesture-review.json").is_file():
+        take_files.append(("alternative", "另一份配唱", store.path("work/phrase-alternative/audio/Full_Mix.wav")))
+        gesture_link = ' · <a href="gesture-review.json">最终谱面与排练音核查</a>'
     options = "".join(
         f'<option value="{key}" data-file="{escape(quote(os.path.relpath(path, root)))}">{label}</option>'
         for key, label, path in take_files if path.is_file()
@@ -224,7 +262,8 @@ def phrase_controls(store, root, score, extension):
 <label>试听 <select id="bar-take">{options}</select></label>
 <button type="button" id="bar-play">从选段开头听</button>
 <audio id="bar-audio" controls preload="none"></audio>
-<p><a href="arrangement-spec.json">编曲与和声决定</a> · <a href="phrase-readback.json">逐句复核记录</a></p></section>
+{pitch_review_controls(score, pitch_conflicts)}
+<p><a href="arrangement-spec.json">编曲与和声决定</a> · <a href="phrase-readback.json">逐句复核记录</a>{gesture_link}</p></section>
 <script>
 (() => {{
   const times = {json.dumps(markers, separators=(",", ":"))};
@@ -248,6 +287,9 @@ def phrase_controls(store, root, score, extension):
     else {{ player.onloadedmetadata = jump; player.src = file; player.load(); }}
   }}
   function restart() {{ seek(timeline(current)[span()[0]], true); }}
+  document.querySelectorAll('[data-pitch-bar]').forEach(button => {{
+    button.onclick = () => {{ first.value = last.value = button.dataset.pitchBar; restart(); }};
+  }});
   select.onchange = () => {{
     const [a,b] = span(), before = timeline(current), t = player.currentTime;
     current = select.value;
