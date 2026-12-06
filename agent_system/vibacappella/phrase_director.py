@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from copy import deepcopy
+from fractions import Fraction
 
 from .agent import schema
 from .composition import INTEGER, STRING, array, choice, record
@@ -15,10 +16,12 @@ from .tool_dialogue import request
 from .vocal_reading import vocal_options
 from .vocal_score import UPPER, confirm_scene, realize_score
 from .gesture_review import (
+    acoustic_choice,
     alternative_reading,
     by_bar,
     choose_take,
     compare_bar,
+    measured_take,
     render_reading,
 )
 from .vocal_gestures import (
@@ -210,6 +213,7 @@ def decision_evidence(legal):
         "paired",
         "sources",
         "measured",
+        "waveform_attacks",
         "overlap_with_lead",
     )
     return [{k: row[k] for k in fields if k in row} for row in legal.values()]
@@ -329,7 +333,7 @@ def written_bars(score, first, last):
         parts = {}
         for part in PARTS:
             values = [
-                f"{n['offset'] // GRID}:{n['duration'] // GRID}:{pitched(n['pitch'])}"
+                f"{Fraction(n['offset'], GRID)}:{Fraction(n['duration'], GRID)}:{pitched(n['pitch'])}"
                 + ("~" if n.get("tie_stop") else "")
                 for n in score["score"][part][i - 1]
                 if n["pitch"] is not None
@@ -348,6 +352,29 @@ def drum_phases(e, section):
         for hit in e.get("groove_bars", {}).get(str(num), {}).get("hits", []):
             votes[(hit["offset"] // GRID, hit["kind"])] += 1
     return [f"{at}:{kind}({hits}/{last - first + 1})" for (at, kind), hits in votes.most_common(6)]
+
+
+def available_tokens(client, store):
+    if store.path("budget.json").is_file() and client.cfg.get("max_total_tokens"):
+        return client.cfg["max_total_tokens"] - store.read("budget.json")["tokens"]
+    return float("inf")
+
+
+def review_takes(client, store, label, instruction, data, fields, verify, tools, *, comparisons, reserve):
+    if not comparisons:
+        return request(client, store, label, instruction, data, fields, verify, tools)
+    instruction += (" Fractions in the printed score are exact sixteenth-note units; 4/3 is a triplet eighth. "
+                    "The phrase comparison distinguishes independently sourced attacks from untraced short notes.")
+    if available_tokens(client, store) >= reserve or store.path("agent/composition/" + label + ".json").is_file():
+        return request(client, store, label, instruction, dict(data, phrase_comparisons=comparisons),
+                       fields, verify, tools)
+    # The same two real renders and all written parts remain available under a finite model budget.
+    picked = [r["first"] for r in comparisons if acoustic_choice(r["first_take"], r["second_take"])]
+    answer = dict(replace_bars=[], replace_scenes=[], use_alternate=picked, apply=[], retract=[],
+                  reason="Compared both rendered phrases to recorded accents, traced lines, leaps and pitch conflicts.",
+                  reviewer="recording and score measurements", phrase_comparisons=comparisons)
+    verify(answer)
+    return answer
 
 
 def review_harmony(client, store, book, plan):
@@ -490,6 +517,17 @@ def direct(client, store, cfg, e):
     modern = e["score_material"].get("version", 1) >= 4
     scene_schema = record(**SCENE["properties"], keyboard=choice(*TREATMENTS)) if modern else SCENE
     style = VOCAL_STYLE if modern else ""
+    if e["score_material"].get("version", 1) >= 5:
+        style += (" Compose an ensemble phrase with a named rhythmic job for each accompanying singer. "
+                  "Pulse transfers recorded kicks to Bass; lift also gives an upper singer the answering accent. "
+                  "Reserve held for a sustained bed, a quieter verse, or an exposed cadence. Let pedal, "
+                  "moving guide tone and short instrumental reply take turns. Preserve complete contours. "
+                  "The singers share a single conducting gesture through exposed rubato.")
+    if e["score_material"].get("version", 1) >= 6:
+        style += (" The sounding pitched accompaniment can license a three-voice backing under the solo. "
+                  "Choose which singer carries the sustained guide tone, which has the rhythmic answer, and which "
+                  "quotes the source. Write a full-choir arrival where the recording has a collective accent. "
+                  "Carry a common tone or lead by step into a new key, and preserve genuine exposed solos.")
     overview = []
     for s in sections:
         first = s["bars"][0]
@@ -640,6 +678,8 @@ def direct(client, store, cfg, e):
     if modern:
         from .sonority import arrangement_conflicts
         conflicts = arrangement_conflicts(draft, e, 1, len(bars))
+    metrical = e["score_material"].get("version", 1) >= 5
+    alternate_issues = arrangement_conflicts(alt_score, e, 1, len(bars)) if metrical else []
     final = deepcopy(plan)
     reviews = []
     for ix in range(0, len(sections), 2):
@@ -666,7 +706,15 @@ def direct(client, store, cfg, e):
                 raise ValueError("Choose distinct first bars of the offered alternative phrases")
             chosen_edits(edits, answer, legal)
 
-        answer = request(
+        comparisons = []
+        if metrical:
+            for section in group:
+                a, z = section["bars"]
+                comparisons.append(dict(first=a,
+                    first_take=measured_take(draft, left, measured, conflicts, a, z),
+                    second_take=measured_take(alt_score, right, alt_mix, alternate_issues, a, z)))
+        remaining_groups = (len(sections) - ix + 1) // 2
+        answer = review_takes(
             client,
             store,
             f"readback-{first:03}",
@@ -744,6 +792,7 @@ def direct(client, store, cfg, e):
             ),
             verify,
             tools,
+            comparisons=comparisons, reserve=35000 + 6000 * remaining_groups,
         )
         for key in answer.get("use_alternate", []):
             choose_take(final, alternate, sections, key)

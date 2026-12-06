@@ -14,12 +14,24 @@ def alternative_reading(plan, e):
     """A second performable take: sing the chord together and give the upper singer a connected phrase."""
     take = deepcopy(plan)
     for section, scene in zip(e["performance_sections"], take["scenes"], strict=True):
+        first, last = section["bars"]
+        if e.get("score_material", {}).get("version", 1) >= 5:
+            grooves = e.get("groove_bars", {})
+            active = sum(bool(grooves.get(str(i), {}).get("audible")) for i in range(first, last + 1))
+            if section["role"] == "instrumental":
+                scene["keyboard"] = "articulated" if scene.get("keyboard") != "articulated" else "outline"
+            elif active * 2 >= last - first + 1:
+                scene["texture"] = "pulse" if scene["texture"] == "lift" else "lift"
+                if scene["inner"] not in scene["support"]:
+                    scene["support"].append(scene["inner"])
+            else:
+                scene["texture"] = "held"
+            continue
         scene["texture"] = "held"
         if section["role"] == "instrumental":
             scene["keyboard"] = "outline" if scene.get("keyboard") == "block" else "block"
         elif "Soprano" not in scene["support"]:
             scene["support"].append("Soprano")
-        first, last = section["bars"]
         for row in take["bars"][first - 1 : last]:
             # Keep the longest note of an authored reply; measured foregrounds and pedal lines stay intact.
             for fig in row["figures"]:
@@ -33,6 +45,45 @@ def choose_take(plan, alt, sections, first):
     a, z = sections[i]["bars"]
     plan["scenes"][i] = deepcopy(alt["scenes"][i])
     plan["bars"][a - 1 : z] = deepcopy(alt["bars"][a - 1 : z])
+
+
+def measured_take(score, rows, mix, conflicts, first, last):
+    """Compare the sung result to the source pulse without charging a measured run as clutter."""
+    distances = []
+    empty = set(CHOIR)
+    sourced = unsupported_short = leaps = 0
+    for i in range(first - 1, last):
+        original = mix["measured"]["original"][i]["attacks"]
+        rendered = mix["measured"]["Full_Mix"][i]["attacks"]
+        if original and max(original) and max(rendered):
+            distances.append(sum(abs(a/max(original) - b/max(rendered)) for a,b in zip(original,rendered))
+                             / len(original))
+        empty &= set(rows[i]["empty"])
+        leaps += len(rows[i]["leaps"])
+        for part in CHOIR:
+            for n in score["score"][part][i]:
+                if n["pitch"] is None or n.get("tie_stop"):
+                    continue
+                if n.get("source_ids"):
+                    sourced += 1
+                elif n["duration"] == GRID and not n.get("tie_start"):
+                    unsupported_short += 1
+    bars = last - first + 1
+    clashes = sum(first <= conflict["bar"] <= last for conflict in conflicts)
+    return dict(attack_distance=round(sum(distances)/max(1,len(distances)), 4), source_attacks=sourced,
+                exposed_leaps=leaps, untraced_sixteenths=unsupported_short, silent_parts=sorted(empty),
+                sustained_pitch_conflicts=clashes, bars=bars)
+
+
+def acoustic_choice(before, after):
+    """Keep the current reading in a close call. Never reward a lost recorded line."""
+    if after["source_attacks"] < before["source_attacks"] or after["sustained_pitch_conflicts"] > before["sustained_pitch_conflicts"]:
+        return False
+    def burden(row):
+        return (row["attack_distance"] + .28 * row["sustained_pitch_conflicts"]
+                + (.12 * row["untraced_sixteenths"] + .20 * row["exposed_leaps"]) / row["bars"]
+                + .075 * len(row["silent_parts"]))
+    return burden(after) + .025 < burden(before)
 
 
 def render_reading(store, cfg, score, folder):

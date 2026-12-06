@@ -45,6 +45,8 @@ def written_pitch(midi_pitch, fifths, chord, mode=None):
 def fragments(ev):
     """Split durations into notatable beat-aware pieces; ties preserve sounding notes."""
     pos, left = ev["offset"], ev["duration"]
+    if ev.get("triplet"):
+        return [(pos, left)]
     out = []
     while left:
         boundary = TPQ-pos % TPQ
@@ -93,11 +95,15 @@ def rehearsal_cues(score):
         return cues
     labels = {"gather":"Poco accel.", "arch":"Poco mosso, poi rit.", "linger":"Poco rit.", "steady":"A tempo"}
     last_free = False
+    last_rubato = False
     for first, scene in sorted(score["section_directions"].items(),key=lambda pair:int(pair[0])):
         free = scene["mode"] == "free"
-        if free or last_free:
-            cues.append({"tick":score["bars"][int(first)-1]["start_tick"], "text":labels[scene["pace"]]})
+        rubato = scene["mode"] == "rubato"
+        if rubato != last_rubato or free or last_free:
+            text = ("Rubato · seguire il gesto" if rubato else "A tempo") if rubato != last_rubato else labels.get(scene["pace"], "A tempo")
+            cues.append({"tick":score["bars"][int(first)-1]["start_tick"], "text":text})
         last_free = free
+        last_rubato = rubato
     return cues
 
 
@@ -180,8 +186,14 @@ def musicxml(score, path, selected=PARTS):
                         elem(elem(d, "direction-type"), "words", cue["text"], font_style="italic")
                         if cue["tick"] != base:
                             elem(d, "offset", cue["tick"] - base)
+                tempo_cursor = 0
                 for tick, us in tempos:
                     if base <= tick < end:
+                        if score.get("metrical_notation") and tick - base > tempo_cursor:
+                            # MuseScore reads the playback tempo from the score cursor.
+                            # An offset on a direction alone can discard interior tempo changes.
+                            elem(elem(measure, "forward"), "duration", tick-base-tempo_cursor)
+                            tempo_cursor = tick-base
                         d = elem(measure, "direction", placement="above")
                         if "printed_tempo_marks" in score:
                             label = tempo_labels.get(tick)
@@ -194,8 +206,11 @@ def musicxml(score, path, selected=PARTS):
                             elem(m, "per-minute", label)
                         else:
                             elem(elem(d, "direction-type"), "words", "", print_object="no")
-                        elem(d, "offset", tick-base, sound="yes")
+                        if not score.get("metrical_notation"):
+                            elem(d, "offset", tick-base, sound="yes")
                         elem(d, "sound", tempo=60e6/us)
+                if tempo_cursor:
+                    elem(elem(measure, "backup"), "duration", tempo_cursor)
                 for h in score["harmonies"]:
                     if base <= h["start_tick"] < end:
                         d = elem(measure, "direction", placement="above")
@@ -238,17 +253,23 @@ def musicxml(score, path, selected=PARTS):
                             elem(n, "tie", type=t)
                     if p is not None and part == "VP":
                         elem(n, "instrument", id=pid+"I"+str(p))
-                    ty, dots = TYPES[duration]
+                    ty, dots = TYPES[duration * 3 // 2 if ev.get("triplet") else duration]
                     elem(n, "type", ty)
                     if dots:
                         elem(n, "dot")
+                    if ev.get("triplet"):
+                        ratio = elem(n, "time-modification")
+                        elem(ratio, "actual-notes", 3)
+                        elem(ratio, "normal-notes", 2)
                     if p is not None and part == "VP":
                         elem(n, "notehead", "x")
-                    if stop or start:
+                    if stop or start or ev.get("triplet") in (1, 3):
                         notation = elem(n, "notations")
                         for is_tie, t in ((stop, "stop"), (start, "start")):
                             if is_tie:
                                 elem(notation, "tied", type=t)
+                        if ev.get("triplet") in (1, 3):
+                            elem(notation, "tuplet", type="start" if ev["triplet"] == 1 else "stop")
                     if p is not None and ev.get("syllable") and fi == 0 and not ev.get("tie_stop"):
                         elem(elem(n, "lyric"), "text", ev["syllable"])
             if bi == len(score["bars"])-1:
@@ -369,6 +390,8 @@ def audit_notation(score, xml_path, midi_path, selected=PARTS):
         for bi, (bar, measure) in enumerate(zip(score["bars"], measures)):
             actual = []
             tick = bar["start_tick"]
+            expected_groups = [(e["offset"], e["duration"], e["triplet"]) for e in score["score"][p][bi] if "triplet" in e]
+            written_groups = []
             for n in measure.findall("note"):
                 if n.find("rest") is not None:
                     pitch = None
@@ -378,6 +401,13 @@ def audit_notation(score, xml_path, midi_path, selected=PARTS):
                     q = n.find("pitch")
                     pitch = (int(q.findtext("octave"))+1)*12+{"C":0,"D":2,"E":4,"F":5,"G":7,"A":9,"B":11}[q.findtext("step")]+int(q.findtext("alter", "0"))
                 duration = int(n.findtext("duration"))
+                if n.find("time-modification") is not None:
+                    mark = n.find("notations/tuplet")
+                    position = 2 if mark is None else {"start": 1, "stop": 3}.get(mark.get("type"), 0)
+                    if (n.findtext("time-modification/actual-notes") != "3" or n.findtext("time-modification/normal-notes") != "2"
+                            or n.findtext("type") != TYPES.get(duration * 3 // 2, (None,))[0]):
+                        errors.append(f"MusicXML tuplet ratio differs: {p} bar {bi+1}")
+                    written_groups.append((tick - bar["start_tick"], duration, position))
                 ties = {t.get("type") for t in n.findall("tie")}
                 drawn = {t.get("type") for t in n.findall("./notations/tied")}
                 stop = "stop" in ties
@@ -393,6 +423,8 @@ def audit_notation(score, xml_path, midi_path, selected=PARTS):
                 actual += [pitch]*(duration//GRID)
                 tick += duration
             expected = [ev["pitch"] for ev in score["score"][p][bi] for _ in range(ev["duration"]//GRID)]
+            if written_groups != expected_groups:
+                errors.append(f"MusicXML tuplet brackets differ: {p} bar {bi+1}")
             if actual != expected:
                 errors.append(f"MusicXML differs: {p} bar {bi+1}")
         expected_attacks = [(ev["start"], ev["end"], ev["pitch"]) for ev in sound_events(score, p)]

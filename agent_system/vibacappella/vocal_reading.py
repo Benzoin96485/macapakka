@@ -15,6 +15,37 @@ def onset_measurements(case):
     return seconds
 
 
+def missing_attack_views(case, pitch, onset, tolerance):
+    matched = {}
+    for name, view in case["views"].items():
+        segments = [view] if "pitch" in view else view.get("nearby_stable_segments", [])
+        for seg in segments:
+            attack = seg.get("attack")
+            if (seg["pitch"] == pitch and attack is not None and abs(attack - onset) <= tolerance
+                    and seg["end"] - seg["start"] >= .12):
+                matched[name] = round(attack, 4)
+                break
+    return matched
+
+
+def agreed_entry(e, written, stop, source, readings):
+    """Use a neighbouring metric position when two isolated vowels and the detector agree."""
+    if len(readings) < 2 or source.get("onset_basis") != "detector and envelope" or "observed_start" not in source:
+        return None
+    times = [*readings.values(), source["observed_start"]]
+    tick = written * GRID
+    unit = tick_to_seconds(e, tick+GRID)-tick_to_seconds(e, tick)
+    if max(times)-min(times) > min(.065, .55*unit):
+        return None
+    target = round(seconds_to_tick(e, median(times))/GRID)
+    if target < 0 or target >= stop or abs(target-written) != 1:
+        return None
+    proposed, current = tick_to_seconds(e, target*GRID), tick_to_seconds(e, tick)
+    if all(abs(proposed - t) + .12*unit < abs(current-t) for t in times):
+        return target
+    return None
+
+
 def one_articulation(e, first, second, pitch):
     """A short metrical doublet needs separate recorded syllable attacks to survive as two notes."""
     a, b = tick_to_seconds(e, first * GRID), tick_to_seconds(e, second * GRID)
@@ -45,6 +76,7 @@ def vocal_options(e, whistle_min_confidence=0.8):
     starts = [b["start_tick"] // GRID for b in e["bars"]]
     evidence = e["score_material"]["voice"]
     corroborate = e["score_material"].get("version", 1) >= 2
+    metrical = e["score_material"].get("version", 1) >= 5
     independent = min(2, max(1, len(evidence.get("views", []))))
     lookup = {n["id"]: n for n in e["notes"]}
     options = {}
@@ -139,17 +171,27 @@ def vocal_options(e, whistle_min_confidence=0.8):
                 for v in votes.values()
             )
             if 48 <= n["pitch"] <= 84 and (paired or agree or kind == "missing"):
+                extra = {}
+                default = bool(paired and agree >= 2)
+                if metrical and kind == "missing":
+                    window = min(.09, .6 * (tick_to_seconds(e, (start+2)*GRID) - tick_to_seconds(e, start*GRID)))
+                    heard = missing_attack_views(case, n["pitch"], n["start"], window)
+                    extra["waveform_attacks"] = heard
+                    resting = not any(cells["Lead"][start:end])
+                    default = bool(resting and case.get("section") in ("voice", "layered voices") and
+                                   (len(heard) >= 2 or heard and paired))
                 add(
                     kind,
                     start,
                     end,
                     original,
                     "recording pitch and detector consensus",
-                    bool(paired and agree >= 2),
+                    default,
                     source=measured,
                     pitch=n["pitch"],
                     paired=bool(paired),
                     measured=votes,
+                    **extra,
                 )
         elif kind == "onset" and a in by_start:
             times = onset_measurements(case)
@@ -160,13 +202,19 @@ def vocal_options(e, whistle_min_confidence=0.8):
             if times:
                 target = round(seconds_to_tick(e, median(times)) / GRID)
                 if target != a and abs(target - a) <= 2 and 0 <= target < by_start[a][0]:
+                    entries = [v["independent_entry"]["attack"] for v in case["views"].values()
+                               if v.get("independent_entry")]
+                    default = (metrical and len(entries) >= 2 and max(times)-min(times) < .065 and
+                               not evidence["attacks"].get(original, {}).get("transient") and
+                               all(abs(tick_to_seconds(e, target*GRID) - t) < abs(tick_to_seconds(e, a*GRID) - t)
+                                   for t in entries))
                     add(
                         "move",
                         a,
                         by_start[a][0],
                         original,
                         "observed vocal onset",
-                        False,
+                        default,
                         target=target,
                         sources=len(times),
                     )
@@ -184,6 +232,14 @@ def vocal_options(e, whistle_min_confidence=0.8):
                 False,
                 measured=votes,
             )
+    if e["score_material"].get("version", 1) >= 6:
+        for a, b, n in line:
+            ident = n["source_ids"][0]
+            times = evidence["attacks"].get(ident, {}).get("pitched_entries", {})
+            target = agreed_entry(e, a, b, lookup[ident], times)
+            if target is not None and not any(f"{kind}-{a}" in options for kind in ("omit", "join", "pitch")):
+                add("move", a, b, ident, "same-pitch attack in two isolated voices and detector envelope",
+                    True, target=target, sources=len(times)+1, waveform_attacks=times)
     whistle = list(runs(cells["Whistle"]))
     for i, (a, b, n) in enumerate(whistle):
         if e.get("provenance", {}).get("foreground", {}).get("flute_identity") == "provided stem":

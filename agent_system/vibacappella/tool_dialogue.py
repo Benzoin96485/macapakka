@@ -77,19 +77,19 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
             ),
         },
     ]
-    signature = digest(
-        [
+    def signature_for(model):
+        return digest([
             messages,
             final,
             offered,
             probes.signature() if probes else None,
             allowance,
-            client.model,
+            model,
             client.cfg.get("reasoning_effort"),
             client.cfg.get("tool_mode"),
             "tool-dialogue-1",
-        ]
-    )
+        ])
+    signature = signature_for(client.model)
     dest = "agent/composition/" + label + ".json"
     progress = "agent/composition/" + label + ".turns.json"
 
@@ -101,7 +101,13 @@ def request(client, store, label, instruction, data, fields, verify, probes=None
     invalidated = False
     if store.path(dest).is_file():
         cached = store.read(dest)
-        if cached.get("signature") == signature:
+        prior = client.cfg.get("checkpoint_model")
+        reusable = cached.get("signature") == signature
+        if not reusable and prior and cached.get("model") == prior:
+            # A named prior model's completed decision must pass the same input hash
+            # and musical validation. Never adopt another run or an unfinished dialogue.
+            reusable = cached.get("signature") == signature_for(prior)
+        if reusable:
             try:
                 if verify_observations:
                     verify_observations(cached["answer"], cached["observations"])

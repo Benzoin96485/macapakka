@@ -70,6 +70,27 @@ def recorded_theme(e):
 
 
 class RecordingReductionTests(unittest.TestCase):
+    def test_frozen_report_counts_candidates_merged_before_the_score_audit(self):
+        from vibacappella.assessment import describe
+        from vibacappella.music import empty_score
+
+        evidence, _ = fixture()
+        recorded_theme(evidence)
+        score = empty_score(evidence, "Study")
+        generation = dict(score_digest=digest(score), evidence_digest=digest(evidence), model="test")
+        audit = dict(warnings=[], phrase_reading={"keyboard": {"top": {"expected": 1, "sounding": 1}}})
+        with TemporaryDirectory() as folder:
+            store = Store(folder)
+            store.write("config.json", {"analysis": {}})
+            self.assertNotIn("keyboard_events_by_stage", describe((store, score, evidence, generation, audit)))
+            material = evidence["ensemble_phrasing"]["motifs"]["1"]["material"]
+            evidence["score_material"] = {"keyboard": {"1": {"top": material}}}
+            generation["evidence_digest"] = digest(evidence)
+            report = describe((store, score, evidence, generation, audit))
+        self.assertEqual(report["scored_theme_attacks"], 1)
+        self.assertEqual(report["keyboard_events_by_stage"]["top"],
+                         {"before_reduction": 3, "selected": 1, "covered_in_score": 1})
+
     def test_auditions_cover_whole_song_replay_and_preserve_repeated_theme_attacks(self):
         e, _ = fixture()
         recorded_theme(e)

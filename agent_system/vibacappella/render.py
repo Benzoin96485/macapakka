@@ -233,10 +233,13 @@ def main():
         if abs(float(json.loads(log.read_text())["format"]["duration"])-expected) > .12:
             raise RuntimeError("Encoded MP3 duration mismatch: "+p.name)
     reviewed_mix = {}
+    if score.get("metrical_notation") and cfg["render"]["pdf_backend"] == "musescore":
+        from .native_score import render_native
+        reviewed_mix["native_score"] = render_native(score, root, cfg["render"])
     if (root/"gesture-review.json").is_file() and cfg["render"]["audio_backend"] == "samples":
         take = store.read("agent/phrase-score/gesture-review.json")["takes"]["final"]
-        reviewed_mix = {"reviewed_mix": compare_review_audio(store.path("work/"+take["folder"]+"/audio/Full_Mix.wav"),
-                                                              root/"audio/Full_Mix.wav")}
+        reviewed_mix["reviewed_mix"] = compare_review_audio(store.path("work/"+take["folder"]+"/audio/Full_Mix.wav"),
+                                                            root/"audio/Full_Mix.wav")
     write_json(root/"render_validation.json", {**reviewed_mix, "passed": True, "conductor_pdf_parts": printed_parts, "wav_files": len(list((root/"audio").glob("*.wav"))),
         "pdf_files": len(list((root/"scores").glob("*.pdf"))), "pdf_backend": cfg["render"]["pdf_backend"],
         "mp3_files": len(list((root/"audio").glob("*.mp3"))),

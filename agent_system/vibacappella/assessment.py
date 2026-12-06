@@ -180,6 +180,19 @@ def describe(run):
         theme_attacks=themes.get("theme_attacks"),
         scored_theme_attacks=themes.get("theme_attacks_kept"),
     )
+    # The score audit can verify a held note covering a selected event. Its
+    # denominator excludes candidates already merged or omitted by the reducer.
+    keyboard = evidence.get("score_material", {}).get("keyboard")
+    audited = validation.get("phrase_reading", {}).get("keyboard")
+    if keyboard is not None and audited is not None:
+        info["keyboard_events_by_stage"] = {
+            lane: dict(
+                before_reduction=sum(len(section.get(lane, ())) for section in keyboard.values()),
+                selected=counts["expected"],
+                covered_in_score=counts["sounding"],
+            )
+            for lane, counts in audited.items()
+        }
     if "lead_review_digest" in generation:
         from .lead_review import REPORT
         review = store.read(REPORT)

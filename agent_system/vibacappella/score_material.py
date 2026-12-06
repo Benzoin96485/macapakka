@@ -260,6 +260,8 @@ def vocal_evidence(e, paths):
             and abs(n["start"] - t) <= 0.085
         ]
         attacks[note["id"]] = dict(
+            pitched_entries={name: v["notes"][ix]["independent_entry"]["attack"] for name,v in views.items()
+                             if v["notes"][ix].get("independent_entry")},
             transient=int(sum(abs(v - t) <= 0.065 for v in transients)),
             continuous=sum(bool(r["sustained_across_attack"]) for r in rows),
             game=bool(raw),
@@ -308,7 +310,7 @@ def vocal_evidence(e, paths):
 def recording_material(e, paths, mix):
     from .rehearsal_clock import notation_alignment, notation_view
 
-    alignment = notation_alignment(e)
+    alignment = notation_alignment(e, follow_exposed_beats=True)
     observed_count = len(e["notes"])
     aligned = notation_view(e, alignment, preserve_vocal_attacks=True)
     bands = register_frames(aligned, paths, mix)
@@ -324,7 +326,7 @@ def recording_material(e, paths, mix):
     registers = measure_registers(aligned, paths, mix)
     e["notes"].extend(aligned["notes"][observed_count:])
     return dict(
-        version=4,
+        version=6,
         registers=registers,
         frames=bands,
         relatives=relatives(bands),

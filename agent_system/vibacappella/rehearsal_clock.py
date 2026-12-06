@@ -6,7 +6,26 @@ from statistics import median
 from .music import TPQ, check_timing
 
 
-def notation_alignment(e):
+def rubato_sections(e):
+    """Locate exposed phrases with sustained variation of the measured pulse."""
+    from .music import tick_to_seconds
+
+    selected = set()
+    for section in e["performance_sections"]:
+        first, last = section["bars"]
+        if section["role"] not in ("instrumental", "vocalise") or section.get("drums"):
+            continue
+        rates = []
+        for bar in e["bars"][first - 1:last]:
+            a, length = bar["start_tick"], bar["duration_ticks"]
+            rates.append((tick_to_seconds(e, a + length) - tick_to_seconds(e, a)) / length)
+        values = sorted(rates)
+        if len(values) >= 2 and values[round((len(values)-1)*.8)] > 1.16 * values[round((len(values)-1)*.2)]:
+            selected.add(first)
+    return selected
+
+
+def notation_alignment(e, *, follow_exposed_beats=False):
     """Fit beat phase inside measured barlines without following every microphone transient."""
     from .music import tick_to_seconds
     barlines = [bar["start_tick"] for bar in e["bars"]] + [e["timing"]["anchors"][-1]["tick"]]
@@ -20,7 +39,24 @@ def notation_alignment(e):
             predicted = (times[j-1] + (barlines[j]-barlines[j-1])*pulse/TPQ +
                          times[j+1] - (barlines[j+1]-barlines[j])*pulse/TPQ)/2
             fitted[j] += max(-.12*pulse, min(.12*pulse, .65*(predicted-times[j])))
-    alignment = {"anchors":[dict(tick=t, seconds=s) for t,s in zip(barlines,fitted)]}
+    anchors = dict(zip(barlines, fitted))
+    if follow_exposed_beats:
+        free = rubato_sections(e)
+        for section in e["performance_sections"]:
+            first, last = section["bars"]
+            if first not in free:
+                continue
+            for i in range(first - 1, last):
+                a, z = barlines[i:i+2]
+                # Warp one shared beat map for the ensemble, preserving the measured barlines.
+                # Bound a single tracker excursion to a third of a beat.
+                for tick in range(a + TPQ, z, TPQ):
+                    phase = (tick - a) / (z - a)
+                    straight = (1 - phase) * fitted[i] + phase * fitted[i + 1]
+                    delta = tick_to_seconds(e, tick) - ((1 - phase) * times[i] + phase * times[i+1])
+                    bound = (fitted[i+1] - fitted[i]) * TPQ / (z - a) / 3
+                    anchors[tick] = straight + max(-bound, min(bound, delta))
+    alignment = {"anchors":[dict(tick=t, seconds=s) for t,s in sorted(anchors.items())]}
     check_timing(alignment,e["bars"],e["duration_seconds"])
     return alignment
 
@@ -174,7 +210,27 @@ def recording_clock(e):
                         break
                 i += 1
             changes.append((bars[start]["start_tick"], round(median(rates[start:i]), 1)))
+    if e.get("score_material", {}).get("version", 1) >= 5:
+        exposed = rubato_sections(e)
+        aligned = notation_view(e)
+        # Use one conducting beat for every staff. Resume the measured tempo at each exit.
+        original = dict(changes)
+        for section in e["performance_sections"]:
+            first, last = section["bars"]
+            if first not in exposed:
+                continue
+            for bar in bars[first-1:last]:
+                a, z = bar["start_tick"], bar["start_tick"] + bar["duration_ticks"]
+                for tick in range(a, z, TPQ):
+                    end = min(z, tick + TPQ)
+                    period = tick_to_seconds(aligned, end) - tick_to_seconds(aligned, tick)
+                    original[tick] = round(60 * (end - tick) / (TPQ * period), 2)
+            if last < len(bars):
+                tick = bars[last]["start_tick"]
+                original.setdefault(tick, next(bpm for t, bpm in reversed(changes) if t <= tick))
+        changes = sorted(original.items())
     clock, marks = [], []
+    bar_starts = {b["start_tick"] for b in bars}
     sec, prev_tick, prior = 0., 0, None
     for tick, bpm in changes:
         bpm = max(15., min(360., bpm))
@@ -183,7 +239,9 @@ def recording_clock(e):
         if prior is not None:
             sec += (tick - prev_tick) * 60 / (TPQ * prior)
         clock.append(dict(tick=tick, seconds=sec))
-        if not marks or abs(bpm / marks[-1]["bpm"] - 1) > .055:
+        if (not marks or abs(bpm / marks[-1]["bpm"] - 1) > .055) and (
+            e.get("score_material", {}).get("version", 1) < 5 or tick in bar_starts
+        ):
             marks.append(dict(tick=tick, bpm=bpm))
         prev_tick, prior = tick, bpm
     end = bars[-1]["start_tick"] + bars[-1]["duration_ticks"]

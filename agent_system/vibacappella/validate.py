@@ -38,6 +38,12 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
                 measured = onset_measurements(case)
                 if measured:
                     alternate_attacks[case["written_id"]] = seconds_to_tick(evidence, median(measured))
+        if evidence["score_material"].get("version", 1) >= 6:
+            from .vocal_reading import vocal_options
+            for key, option in vocal_options(evidence, whistle_min_confidence).items():
+                times = option.get("waveform_attacks", {})
+                if key in accepted and option["kind"] == "move" and len(times) >= 2:
+                    alternate_attacks[option["original"]] = seconds_to_tick(evidence, median(times.values()))
     evidence = effective_evidence(score, evidence)
     errors, warnings = [], []
     ids = {n["id"]: n for n in evidence["notes"]}
@@ -60,10 +66,14 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
             issue(errors, "invalid_playback_clock")
             rehearsal = {"timing": evidence["timing"]}
         freedoms = [False] * len(evidence["performance_sections"]) if reduction or reading else freedom(evidence)
+        from .rehearsal_clock import rubato_sections
+        metrical = reading and raw["score_material"].get("version", 1) >= 5
+        rubato = rubato_sections(raw) if metrical else set()
         for section, allowed in zip(evidence["performance_sections"], freedoms):
             first,last = section["bars"]
             direction = score["section_directions"].get(str(first),{})
-            if direction.get("bars") != [first,last] or direction.get("mode") not in ("free","anchored"):
+            if (direction.get("bars") != [first,last] or direction.get("mode") not in ("free","anchored","rubato")
+                    or (direction.get("mode") == "rubato") != (first in rubato)):
                 issue(errors,"invalid_freedom_scope",bar=first)
             elif direction["mode"]=="free":
                 if not allowed:
@@ -95,8 +105,12 @@ def validate(score, evidence, start=1, end=None, max_phrase_seconds=10, whistle_
             continue
         for part in PARTS:
             cursor = 0
-            for ev in score["score"][part][bi]:
-                if ev["offset"] != cursor or ev["duration"] <= 0 or ev["duration"] % GRID or ev["offset"] % GRID:
+            from .metrical_reading import valid_members
+            events = score["score"][part][bi]
+            triplets = valid_members(events) if reading and raw["score_material"].get("version", 1) >= 5 and part in ("Lead", "Whistle") else set()
+            for ei, ev in enumerate(events):
+                off_grid = ev["duration"] % GRID or ev["offset"] % GRID or "triplet" in ev
+                if ev["offset"] != cursor or ev["duration"] <= 0 or off_grid and ei not in triplets:
                     issue(errors, "bar_grid_or_overlap", part=part, bar=bi+1)
                 cursor = ev["offset"]+ev["duration"]
                 p = ev["pitch"]

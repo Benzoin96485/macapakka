@@ -8,7 +8,27 @@ from .music import GRID, TPQ
 TREATMENTS = ("outline", "block", "articulated")
 
 
-def keyboard_reading(layers, bars, treatment):
+def melodic_attacks(batch, neighbours, lo, hi):
+    """A moving upper line against a pedal or homorhythmic chord has its own consonants."""
+    if len(batch) < 2:
+        return False
+    pitches = [n["pitch"] for n in batch]
+    if len(set(pitches)) < 2:
+        return False
+    times = [n["start_tick"] for n in batch]
+    other = {n["start_tick"] for lane in neighbours for n in lane if lo <= n["start_tick"] < hi}
+    # Staggered onsets between registers can all belong to one rolled chord.
+    if other - set(times) - {lo}:
+        return False
+    steps = [abs(b - a) for a, b in pairwise(pitches)]
+    if len(batch) >= 3:
+        intervals = [b - a for a, b in pairwise(times)]
+        return max(steps) <= 7 and max(intervals) == min(intervals)
+    return (max(steps) <= 5 and len(other) <= 1
+            and all(len(n["source_ids"]) >= 2 for n in batch))
+
+
+def keyboard_reading(layers, bars, treatment, *, independent_lines=False):
     """Choose measured pitches at shared attacks. A sparse, evenly spaced tune keeps its subdivisions."""
     if treatment not in TREATMENTS:
         raise ValueError("Choose outline, block or articulated for the keyboard")
@@ -46,6 +66,8 @@ def keyboard_reading(layers, bars, treatment):
                     and len({n["pitch"] for n in batch}) >= 3
                     and len(set(b - a for a, b in pairwise(offsets))) == 1
                 )
+                if independent_lines and lane in ("top", "inner"):
+                    quick_tune |= melodic_attacks(batch, [v for k, v in by_lane.items() if k != lane], lo, hi)
                 if measured_line or quick_tune or (treatment == "articulated" and on_halves):
                     groups = [[n] for n in batch]
                 elif treatment != "block" and (lane == "top" or not polyphonic) and len(batch) >= 2:
@@ -106,7 +128,8 @@ def section_keyboard(e, key, scene):
     if not raw or e["score_material"].get("version", 1) < 4:
         return raw
     first, last = next(s["bars"] for s in e["performance_sections"] if s["bars"][0] == int(key))
-    return keyboard_reading(raw, e["bars"][first - 1 : last], scene.get("keyboard", "outline"))
+    return keyboard_reading(raw, e["bars"][first - 1 : last], scene.get("keyboard", "outline"),
+                            independent_lines=e["score_material"]["version"] >= 5)
 
 
 def licensed_keyboard(e, score):

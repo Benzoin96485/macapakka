@@ -400,6 +400,11 @@ def run_recording_arranger(client, store, cfg, e):
 
     from .llm import provider_receipt
 
+    if phrase_reading and e["score_material"].get("version", 1) >= 5:
+        from .storage import read_json
+        receipts = store.path("agent/composition").glob("*.json")
+        tool_usage["decision_models"] = sorted({receipt["model"] for p in receipts if not p.name.endswith(".turns.json")
+                                                and "model" in (receipt := read_json(p))})
     code = {
         name: sha256(Path(__file__).with_name(name + ".py"))
         for name in (
@@ -418,6 +423,8 @@ def run_recording_arranger(client, store, cfg, e):
             "validate",
             "export",
             "render",
+            *(("phrase_texture", "metrical_reading", "native_score", "reduction") if phrase_reading
+              and e["score_material"].get("version", 1) >= 5 else ()),
         )
     }
     store.write(

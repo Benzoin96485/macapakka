@@ -129,12 +129,40 @@ def check_reading(bars, rows):
             parse(h["symbol"])
 
 
+def written_key_marks(e, rows):
+    """Keep a brief tonicization in the existing signature unless the score asserts the new tonic."""
+    marks = e.get("rehearsal_marks", [])
+    if e.get("score_material", {}).get("version", 1) < 6:
+        return marks
+    tonal = [m for m in marks if "fifths" in m]
+    withheld = set()
+    accepted = None
+    for i, mark in enumerate(tonal):
+        start = mark["bar"] - 1
+        stop = tonal[i + 1]["bar"] - 1 if i + 1 < len(tonal) else len(rows)
+        signature = mark["fifths"]
+        minor = mark.get("mode") == "minor"
+        tonic = (7 * signature + (9 if minor else 0)) % 12
+        path = [parse(h["symbol"])[:2] for row in rows[max(0,start-1):stop] for h in row["chords"]]
+        def home(chord):
+            return chord[0] == tonic and (chord[1].startswith("m") if minor else chord[1] in ("", "maj7", "6", "add9"))
+        cadence = any(a[0] == (tonic + 7) % 12 and home(b) for a,b in zip(path,path[1:]))
+        tonic_bars = sum(any(home(parse(h["symbol"])[:2]) for h in row["chords"]) for row in rows[start:stop])
+        returns = i + 1 == len(tonal) or tonal[i+1]["fifths"] == accepted
+        temporary = stop-start <= 5 and returns and not cadence and tonic_bars * 2 < stop-start
+        if i and (signature == accepted or temporary):
+            withheld.add(mark["bar"])
+        else:
+            accepted = signature
+    return [{k:v for k,v in m.items() if m["bar"] not in withheld or k not in ("fifths","mode")} for m in marks]
+
+
 def chart(e, rows):
     """Retain the submitted path, independent alternatives and each locked source interval."""
     check_reading(e["bars"], rows)
     raw = e["harmonies"]
     ends = [h["end_tick"] for h in raw]
-    marks = {m["bar"]: m["fifths"] for m in e.get("rehearsal_marks", []) if "fifths" in m}
+    marks = {m["bar"]: m["fifths"] for m in written_key_marks(e, rows) if "fifths" in m}
     fifths, chart_rows = 0, []
     for bar, row, frames in zip(e["bars"], rows, e["score_material"]["frames"], strict=True):
         base, span = bar["start_tick"], bar["duration_ticks"] // GRID

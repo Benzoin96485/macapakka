@@ -10,6 +10,7 @@ DEFAULTS = {
     "llm": {"base_url_env": "PRIME_BASE_URL", "model_env": "PRIME_MODEL",
             "api_key_env": "PRIME_API_KEY",
             "base_url": "https://api.pinference.ai/api/v1", "model": "z-ai/glm-5.4",
+            "checkpoint_model": "",
             "secrets_file": "secrets/prime.env", "team_id_env": "PRIME_TEAM_ID",
             "include_usage": True,
             "endpoint": "chat/completions", "auth_header": "Authorization",
