@@ -139,6 +139,8 @@ def breaths(cells, score, max_seconds, preserve_sources=False):
     length = len(cells["Bass"])
     times = [playback_seconds(score, t * GRID) for t in range(length + 1)]
     edges = {b["start_tick"] // GRID for b in score["bars"]}
+    held = {t for b in score["bars"] if str(b["number"]) in score.get("choral_blocks", {})
+            for t in range(b["start_tick"]//GRID+1, (b["start_tick"]+b["duration_ticks"])//GRID)}
     used = Counter()
     for part in CHOIR:
         row = cells[part]
@@ -157,6 +159,8 @@ def breaths(cells, score, max_seconds, preserve_sources=False):
                 continue
             viable = []
             for end in range(max(start + 3, i - 18), i + 1):
+                if end in held:
+                    continue
                 if not (end in edges or end % 2 == 0 and row[end] is not row[end - 1]):
                     continue
                 a = end - 2
@@ -214,6 +218,11 @@ def realize_score(e, plan, title, max_seconds):
     metrical = e["score_material"].get("version", 1) >= 5
     choral = e["score_material"].get("version", 1) >= 6
     rows = plan["bars"]
+    stable = e["score_material"].get("version", 1) >= 7
+    blocks = {}
+    if stable:
+        from .choral_reduction import score_reading
+        rows, blocks = score_reading(e, rows, plan["scenes"])
     harmonies = chart(e, rows)
     harmonic_targets = []
     if metrical:
@@ -237,6 +246,8 @@ def realize_score(e, plan, title, max_seconds):
         section_directions={},
     )
     score["playback_timing"], score["printed_tempo_marks"] = playback, printed
+    if stable:
+        score["choral_blocks"] = {str(k):v for k,v in blocks.items()}
     if metrical:
         score["metrical_notation"] = 1
         score["instrumental_replies"] = []
@@ -247,10 +258,11 @@ def realize_score(e, plan, title, max_seconds):
     options = vocal_options(e, plan["whistle_min_confidence"])
     score["source_roles"] = apply_vocal_reading(e, cells, options, plan["vocal_edits"])
     score["vocal_edits"] = plan["vocal_edits"]
-    if plan.get("pedal_lines"):
-        score["pedal_lines"] = plan["pedal_lines"]
+    pedals = [line for line in plan.get("pedal_lines",[]) if not any(i in blocks for i in range(line["first"],line["last"]+1))]
+    if pedals:
+        score["pedal_lines"] = pedals
         sections = e["performance_sections"]
-        for line in plan["pedal_lines"]:
+        for line in pedals:
             first, last = line["first"], line["last"]
             route = next(j for j, sect in enumerate(sections) if sect["bars"][0] <= first <= sect["bars"][1])
             if any(
@@ -361,6 +373,10 @@ def realize_score(e, plan, title, max_seconds):
             base = bar["start_tick"] // GRID
             stop = base + bar["duration_ticks"] // GRID
             num = bar["number"]
+            blocked = num in blocks
+            if blocked:
+                for p in CHOIR:
+                    cells[p][base:stop] = [None]*(stop-base)
             phrases = rows[num - 1].get("figures", [])
             for figure in phrases:
                 part = figure["part"]
@@ -380,7 +396,7 @@ def realize_score(e, plan, title, max_seconds):
                     cells[part][x:y] = [ev] * (y - x)
             articulations = set()
             accents = {}
-            if metrical and not keyboard:
+            if metrical and not keyboard and not blocked:
                 for notes in answers.get(num, []):
                     singer = answer_part(notes, cells, scene)
                     if singer:
@@ -392,13 +408,13 @@ def realize_score(e, plan, title, max_seconds):
                 local = rhythmic_parts(bar, e.get("groove_bars", {}).get(str(num), {}), scene)
                 accents = {p: {base + at for at in times} for p, times in local.items()}
                 articulations = {t for times in accents.values() for t in times}
-            elif scene["texture"] != "held" and not keyboard:
+            elif scene["texture"] != "held" and not keyboard and not blocked:
                 beat = round(4 * TPQ / bar["denominator"] / GRID)
                 slot = beat if scene["texture"] == "pulse" else max(1, beat // 2)
                 articulations.add(base + slot)
             cadence = None
             entries = {}
-            if choral and not keyboard:
+            if choral and not keyboard and not blocked:
                 registers = e["score_material"].get("registers", [])
                 local_groove = e.get("groove_bars", {}).get(str(num), {})
                 if registers:
@@ -410,7 +426,7 @@ def realize_score(e, plan, title, max_seconds):
                         if part == "Bass" or entries[part] <= common:
                             accents.setdefault(part, set()).add(base + common)
                     articulations.add(base + common)
-            if metrical and last == num and section["role"] in ("voice", "layered voices", "flute"):
+            if metrical and not blocked and last == num and section["role"] in ("voice", "layered voices", "flute"):
                 registers = e["score_material"].get("registers", [])
                 if registers:
                     cadence = cadence_singer(cells, scene, bars, harmonic_targets[bisect_right(ends, stop - 1)],
@@ -437,7 +453,9 @@ def realize_score(e, plan, title, max_seconds):
                 active.update(p for p, offset in entries.items() if a >= base + offset)
                 if cadence and a >= entrance:
                     active.add(cadence)
-                if keyboard:
+                if blocked:
+                    active = set(CHOIR)
+                elif keyboard:
                     # Preserve the silence between distinct keyboard attacks in each assigned line.
                     active -= {scene["top"], scene["inner"]}
                     if (outlined_bass if measured_bass else keyboard["foot"]) and not any(cells["Bass"][a:b]):
@@ -515,6 +533,9 @@ def realize_score(e, plan, title, max_seconds):
             picked.update(
                 k for values in keyboard.values() for n in values for k in n["source_ids"] if k in lookup
             )
+    if stable:
+        from .choral_reduction import protect_register
+        protect_register(cells, harmonies)
     if gestures:
         edges = {bar["start_tick"] // GRID for bar in e["bars"]}
         for part in CHOIR:

@@ -412,7 +412,7 @@ def run_recording_arranger(client, store, cfg, e):
             "ensemble_score",
             *(("phrase_director", "vocal_score", "vocal_reading", "harmonic_reading", "rehearsal_clock", "score_material",
                "recording_tools", "tool_dialogue", "lead_audio", "lead_review", "probe_worker", "phrase_audio", "registered_lines",
-               "vocal_gestures", "gesture_review", "sonority") if phrase_reading else
+               "vocal_gestures", "gesture_review", "sonority", "choral_reduction", "phrase_texture", "metrical_reading") if phrase_reading else
               ("reduction", "conductor", "tool_dialogue", "lead_review", "lead_audio", "probe_worker") if reduction else
               ("composition", "phrase_score", "rehearsal_clock", "recording_tools", "probe_worker", "tool_dialogue") if isinstance(plan,dict) else ()),
             "agent",

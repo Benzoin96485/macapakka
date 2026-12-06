@@ -220,6 +220,15 @@ def main():
         settings = dict(ac)
         installed_roformer(settings)
         recording_views(inp, store.path("work/roformer"), settings)
+    if ac.get("flute_roformer_checkpoint"):
+        from .recording_tools import installed_roformer
+        from .separation_views import recording_views
+
+        settings = dict(ac)
+        installed_roformer(settings)
+        settings.update(roformer_config=ac["flute_roformer_config"],
+                        roformer_checkpoint=ac["flute_roformer_checkpoint"])
+        recording_views(inp, store.path("work/flute-roformer"), settings, target="flute")
     if ac["separation"] in ("demucs", "paired"):
         command([sys.executable, "-m", "demucs", "-n", ac["demucs_model"], "-d", ac["device"],
                  "--float32", "--out", store.path("work/separated"), inp],
@@ -242,7 +251,7 @@ def main():
         timing, bars, timing_alerts = build_timing(y, sr, ac)
     notes = []
     for name, path in paths.items():
-        if name in ("drums", "vocals_alt", "accompaniment"):
+        if name in ("drums", "vocals_alt", "accompaniment", "flute_estimate"):
             continue
         cache = store.path(f"work/transcriptions/{name}.json")
         from importlib.metadata import version
@@ -292,6 +301,8 @@ def main():
     e["provenance"]["chord_guides"] = guides
     from .foreground import transcribe_foreground
     transcribe_foreground(e, paths, inp, ac)
+    if "flute_estimate" in paths:
+        e["provenance"]["foreground"]["flute_separation"] = store.read("work/flute-roformer/views.json")
     from .recording_sections import analyze_sections
     analyze_sections(e, paths, inp, ac, collect_keyboard=False)
     from .ensemble_phrases import analyze_ensemble
@@ -303,8 +314,8 @@ def main():
         e["score_material"] = recording_material(e, paths, inp)
         e["composition_format"] = "recording-score/2"
     e["provenance"]["analysis_code"] = {name:sha256(Path(__file__).with_name(name+".py")) for name in (
-        "audio_worker","performance_clock","recording_harmony","recording_sections","acoustic_attacks",
-        "foreground","melody_features","instrument_tags","game","ensemble_harmony","ensemble_phrases","source_pulse",
+        "audio_worker","separation_views","performance_clock","recording_harmony","recording_sections","acoustic_attacks",
+        "foreground","melody_features","instrument_tags","wind_contour","game","ensemble_harmony","ensemble_phrases","source_pulse",
         *(("score_material", "registered_lines", "rehearsal_clock", "lead_audio", "lead_review", "probe_worker") if "score_material" in e else ()))}
     if not e["provenance"]["foreground"]["flute_regions"]:
         e["alerts"].append("No attributable flute passage. A supplied flute stem or the local AudioSet instrument model can identify whistle material.")

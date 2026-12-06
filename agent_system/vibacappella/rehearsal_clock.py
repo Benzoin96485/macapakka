@@ -249,4 +249,13 @@ def recording_clock(e):
     clock.append(dict(tick=end, seconds=sec))
     result = {"anchors": clock}
     check_timing(result, bars, sec)
+    if e.get("score_material", {}).get("version", 1) >= 7:
+        # Sub-beat realisation belongs to MuseScore playback. Give singers a common
+        # rubato sign and one metronome reference when the regular pulse returns.
+        hidden = set()
+        for section in e["performance_sections"]:
+            first, last = section["bars"]
+            if first in exposed:
+                hidden.update(b["start_tick"] for b in bars[first-1:last] if b["start_tick"])
+        marks = [m for m in marks if m["tick"] not in hidden]
     return result, marks

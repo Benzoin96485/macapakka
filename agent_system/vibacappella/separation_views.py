@@ -1,4 +1,4 @@
-"""Produce a second, time-aligned vocal/accompaniment view from a trained BS-RoFormer."""
+"""Produce sample-aligned vocal or instrumental estimates with a trained BS-RoFormer."""
 
 import argparse
 import sys
@@ -9,15 +9,17 @@ from pathlib import Path
 from .storage import read_json, sha256, write_json
 
 
-def recording_views(source, output, settings):
-    """Reuse a completed pair only when the decoded recording, weights and files still match."""
+def recording_views(source, output, settings, target="vocals"):
+    """Reuse stems only when the recording, target, weights and output files match."""
     keys = ("roformer_implementation", "roformer_config", "roformer_checkpoint")
     if not all(settings.get(k) for k in keys):
         raise ValueError("Paired separation needs the BS-RoFormer implementation, config and checkpoint")
     implementation, config, checkpoint = (Path(settings[k]).expanduser() for k in keys)
     if output.exists():
         receipt = read_json(output / "views.json")
-        files = {"vocals", "accompaniment"}
+        files = {"vocals", "accompaniment"} if target == "vocals" else {target}
+        if receipt.get("target") != target:
+            raise ValueError("Cached separation has a different target instrument")
         if (receipt["source_sha256"] == sha256(source)
                 and receipt["config_sha256"] == sha256(config)
                 and receipt["checkpoint_sha256"] == sha256(checkpoint)
@@ -26,13 +28,10 @@ def recording_views(source, output, settings):
                 and all(receipt["files"][k] == sha256(output / (k + ".wav")) for k in files)):
             return
         raise ValueError("Saved separation no longer matches the recording or models. Start a fresh run.")
-    runtime = implementation / "runtime"
-    if runtime.is_dir():
-        sys.path.insert(0, str(runtime))
-    separate(source, output, implementation, config, checkpoint, settings["device"])
+    separate(source, output, implementation, config, checkpoint, settings["device"], target)
 
 
-def separate(source, output, implementation, config_file, checkpoint, device):
+def separate(source, output, implementation, config_file, checkpoint, device, target="vocals"):
     import numpy as np
     import soundfile as sf
     import torch
@@ -53,8 +52,11 @@ def separate(source, output, implementation, config_file, checkpoint, device):
         "tag:yaml.org,2002:python/tuple", lambda loader, node: tuple(loader.construct_sequence(node))
     )
     cfg = yaml.load(config_file.read_text(), Loader=ModelConfig)
-    if cfg["training"]["target_instrument"] != "vocals" or cfg["model"]["num_stems"] != 1:
-        raise ValueError("This adapter expects a single vocal-target BS-RoFormer checkpoint")
+    if target not in {"vocals", "flute"} or cfg["training"]["target_instrument"] != target or cfg["model"]["num_stems"] != 1:
+        raise ValueError(f"Expected a single {target}-target BS-RoFormer checkpoint")
+    runtime = implementation / "runtime"
+    if runtime.is_dir():
+        sys.path.insert(0, str(runtime))
     sys.path.insert(0, str(implementation.resolve()))
     from models.bs_roformer.bs_roformer import BSRoformer
 
@@ -79,7 +81,7 @@ def separate(source, output, implementation, config_file, checkpoint, device):
     if not 0 < hop < size:
         raise ValueError("Expected overlapping inference windows")
     weights = np.maximum(np.hanning(size), 0.001).astype(np.float32)
-    vocal = np.zeros_like(mix)
+    separated = np.zeros_like(mix)
     denominator = np.zeros(len(mix), np.float32)
     with torch.inference_mode():
         for i, start in enumerate(range(hop - size, len(mix), hop)):
@@ -91,26 +93,29 @@ def separate(source, output, implementation, config_file, checkpoint, device):
             if estimate.ndim == 3 and estimate.shape[0] == 1:
                 estimate = estimate[0]
             if tuple(estimate.shape) != (2, size):
-                raise ValueError(f"Unexpected vocal target shape {estimate.shape}")
+                raise ValueError(f"Unexpected separation target shape {estimate.shape}")
             pred = estimate.cpu().numpy().T
-            vocal[a:b] += pred[window] * weights[window, None]
+            separated[a:b] += pred[window] * weights[window, None]
             denominator[a:b] += weights[window]
             if i % 10 == 0:
                 print(f"Separated through {b / target_sr:.1f}s", flush=True)
-    vocal /= denominator[:, None]
-    if not np.isfinite(vocal).all():
+    separated /= denominator[:, None]
+    if not np.isfinite(separated).all():
         raise ValueError("Non-finite separation output")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         dest = Path(temp) / "views"
         dest.mkdir()
-        for name, pcm in [("vocals", vocal), ("accompaniment", mix - vocal)]:
+        waves = {target: separated}
+        if target == "vocals":
+            waves["accompaniment"] = mix - separated
+        for name, pcm in waves.items():
             sf.write(dest / (name + ".wav"), pcm, target_sr, subtype="FLOAT")
         write_json(
             dest / "views.json",
             {
                 "method": "BS-RoFormer",
-                "target": "vocals",
+                "target": target,
                 "source_sha256": sha256(source),
                 "checkpoint_sha256": sha256(checkpoint),
                 "config_sha256": sha256(config_file),
@@ -129,5 +134,6 @@ if __name__ == "__main__":
     for arg in ("source", "output", "implementation", "config", "checkpoint"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--device", default="cpu", choices=("cpu", "mps", "cuda"))
+    parser.add_argument("--target", default="vocals", choices=("vocals", "flute"))
     args = parser.parse_args()
-    separate(args.source, args.output, args.implementation, args.config, args.checkpoint, args.device)
+    separate(args.source, args.output, args.implementation, args.config, args.checkpoint, args.device, args.target)

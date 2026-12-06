@@ -31,6 +31,8 @@ def recording_paths(store, analysis, require_stems=False):
     for name, key in (("vocals_alt", "alternate_vocal_stem"), ("accompaniment", "accompaniment_stem")):
         if analysis.get(key):
             paths[name] = Path(analysis[key]).expanduser().resolve()
+    if analysis.get("flute_roformer_checkpoint"):
+        paths["flute_estimate"] = store.path("work/flute-roformer/flute.wav")
     return paths
 
 

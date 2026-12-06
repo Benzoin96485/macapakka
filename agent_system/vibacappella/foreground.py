@@ -495,6 +495,37 @@ def emit(line, pitches, ticks, ends, a, b, score, gate, repeats, role, identity)
     return out
 
 
+def flute_phrase_reading(mix, paths, region, core, timing, bars, residual_candidates, lead):
+    """Keep a corroborated exposed instrumental phrase; read an overlapping solo on the flute output."""
+    from .wind_contour import compare_sources, separated_wind
+    ridge, measures = separated_wind(mix, paths["flute_estimate"], region, timing, bars)
+    residual = (flute_observations(mix, paths, core, timing, bars, residual_candidates)
+                if "other" in paths else [])
+    quality = compare_sources(residual, ridge, lead, region)
+    if (quality["voiced_overlap"] >= .6 and quality["pitch_agreement"] >= .72
+            and quality["vocal_occupancy"] <= .35):
+        notes = residual
+        method = "corroborated exposed instrumental line"
+        for n in notes:
+            n["acoustic_views"] = ["other", "mix", "flute_estimate"]
+    elif ridge:
+        # The ridge locates real releases and grace candidates. Phrase-level pitch and breath
+        # decisions keep bends and leakage from turning into a staff of short syllables.
+        row = {"flute": paths["flute_estimate"]}
+        notes = flute_observations(mix, row, [region], timing, bars, ridge)
+        for n in notes:
+            n["acoustic_views"] = ["flute_estimate", "mix"]
+            n["register_basis"] = "source duration"
+        method = "metrically phrased flute-specific separation"
+    else:
+        notes = []
+        method = "no confirmed flute on dedicated output"
+    measured = [dict(seconds=round(n["start"],3), end=round(n["end"],3),
+                     pitch=n["pitch"], margin=n["pitch_margin"]) for n in ridge]
+    return notes, dict(method=method, **quality, coverage=measures["coverage"],
+                       notes=len(notes), frame_candidates=measured)
+
+
 def transcribe_foreground(e, paths, mix, config, tag_frames=None):
     from .instrument_tags import concurrent_flute_regions, flute_frames, timbre_frames
 
@@ -526,17 +557,51 @@ def transcribe_foreground(e, paths, mix, config, tag_frames=None):
     regions = []
     if "flute" in paths:
         regions = [(0.0, duration, 1.0)]
-    elif "other" in paths and (tag_frames is not None or config.get("instrument_model_dir")):
+    elif ("other" in paths or "flute_estimate" in paths) and (tag_frames is not None or config.get("instrument_model_dir")):
         if tag_frames is None:
-            tag_frames = flute_frames(paths["other"], config["instrument_model_dir"])
+            tag_frames = flute_frames(paths.get("other") or paths["flute_estimate"], config["instrument_model_dir"])
         regions = concurrent_flute_regions(tag_frames, raw_lead, duration)
+    elif "flute_estimate" in paths:
+        regions = [(0.0, duration, 1.0)]
+    classifier_regions = list(regions)
+    if "flute_estimate" in paths and "flute" not in paths and tag_frames and regions:
+        # Window-level tags locate the instrument. Let the separated waveform set note boundaries.
+        cadence = float(np.median(np.diff([t for t, _ in tag_frames]))) if len(tag_frames) > 1 else 0.0
+        expanded = []
+        for a, z, confidence in regions:
+            a, z = max(0., a-cadence), min(duration, z+cadence)
+            if expanded and a <= expanded[-1][1]:
+                start, end, prior = expanded.pop()
+                a, z, confidence = start, max(z, end), max(prior, confidence)
+            expanded.append((a,z,confidence))
+        regions = expanded
     vocal_tags = []
     if regions and stem and "flute" not in paths and config.get("instrument_model_dir") and raw_lead:
         vocal_tags = timbre_frames(stem, config["instrument_model_dir"])
     if regions:
         flute_sources = {"flute"} if "flute" in paths else {"other", "guitar"}
         candidates = [n for n in old if n["source"] in flute_sources]
-        inferred.extend(flute_observations(mix, paths, regions, e["timing"], e["bars"], candidates))
+        from .wind_contour import corroborates_wind, paired_wind
+        wind_readings = []
+        for region in regions:
+            if "flute_estimate" in paths and "flute" not in paths:
+                core = [r for r in classifier_regions if r[0] < region[1] and region[0] < r[1]]
+                notes, method = flute_phrase_reading(mix, paths, region, core, e["timing"], e["bars"],
+                                                     candidates, raw_lead)
+            else:
+                notes = flute_observations(mix, paths, [region], e["timing"], e["bars"], candidates)
+                method = dict(method="isolated flute" if "flute" in paths else "instrumental residual", notes=len(notes))
+                independent = None if "flute" in paths else paired_wind(paths, region, e["timing"], e["bars"])
+                if independent is not None:
+                    second, measures = independent
+                    if corroborates_wind(notes, second):
+                        notes = second
+                        method = dict(method="cross-separation wind ridge", **measures)
+                    else:
+                        method["disputed_second_reading"] = measures
+                        method["disagreement"] = "A finer pitch ridge did not corroborate the instrumental phrase."
+            inferred.extend(notes)
+            wind_readings.append(dict(seconds=list(region[:2]), **method))
     # Retain the detector's evidence for harmony, attribution and later inspection, while
     # ensuring a single monophonic line is sent to the arranger for each identified part.
     raw = []
@@ -555,6 +620,8 @@ def transcribe_foreground(e, paths, mix, config, tag_frames=None):
     e.setdefault("provenance", {})["foreground"] = dict(
         method="recording-clock melodic decoding",
         flute_regions=regions,
+        classifier_regions=classifier_regions,
+        wind_readings=wind_readings if regions else [],
         vocal_timbre=vocal_tags,
         vocal_views=[name for name in ("lead" if "lead" in paths else "vocals", "vocals_alt") if name in paths],
         flute_identity="provided stem"

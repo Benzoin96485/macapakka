@@ -30,6 +30,34 @@ def whistle_register(notes, minimum_confidence=.8):
     pitches = {}
     lo, hi = RANGES["Whistle"]
     for phrase in phrases:
+        anchored = any(n.get("register_basis") == "source duration" for n in phrase)
+        if anchored or any(n.get("onset_basis") in {"paired wind ridge", "flute-specific separation"} for n in phrase):
+            # A single out-of-range grace should not fold the surrounding contour.
+            previous, parents = {}, []
+            last_raw = None
+            for n in phrase:
+                raw = n["pitch"]
+                choices = [p for p in range(lo,hi+1) if (p-raw)%12==0]
+                costs, links = {}, {}
+                for p in choices:
+                    duration = n["end"] - n["start"]
+                    weight = min(4., max(.35, duration/.25)) if anchored else .20
+                    value = weight * abs(p-raw)
+                    if previous:
+                        def fee(q):
+                            return previous[q] + .35*abs(p-q) + .85*min(17,abs(p-q-(raw-last_raw)))
+                        q=min(previous,key=fee)
+                        value+=fee(q)
+                        links[p]=q
+                    costs[p]=value
+                parents.append(links)
+                previous,last_raw=costs,raw
+            p=min(previous,key=previous.get)
+            for i in reversed(range(len(phrase))):
+                pitches[phrase[i]["id"]]=p
+                if i:
+                    p=parents[i][p]
+            continue
         shift = 12 * contour_octave([n["pitch"] for n in phrase], "Whistle")
         for n in phrase:
             p = n["pitch"] + shift

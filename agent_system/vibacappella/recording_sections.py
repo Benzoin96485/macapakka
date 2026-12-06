@@ -321,6 +321,20 @@ def analyze_sections(e, paths, mix, config=None, collect_keyboard=True):
             intervals=words,
             interpretation="provisional vocalise casting; lexical text discarded",
         )
+    # A breath or a held vowel between an exposed wind and instrumental answer does not
+    # start two new casts. Preserve detected solo notes and any genuine lexical entrance.
+    if e.get("provenance", {}).get("word_activity"):
+        words = e["provenance"]["word_activity"]["intervals"]
+        voiced = np.isin(roles, ["voice", "layered voices"])
+        for singing, group in groupby(range(len(roles)), key=lambda i: bool(voiced[i])):
+            indices = list(group)
+            a, b = indices[0], indices[-1]
+            if not singing or b-a > 1 or not a or b+1 >= len(roles):
+                continue
+            if {roles[a-1], roles[b+1]} != {"flute", "instrumental"} or any(band[a:b+1]):
+                continue
+            if not any(w["start"] < spans[b][1] and w["end"] > spans[a][0] and not w.get("vowel") for w in words):
+                roles[a:b+1] = "voice"
     label = [(role, bool(band[i])) for i, role in enumerate(roles)]
     chunks = []
     for key, group in groupby(range(len(label)), key=label.__getitem__):

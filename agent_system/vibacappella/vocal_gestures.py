@@ -128,8 +128,50 @@ def section_keyboard(e, key, scene):
     if not raw or e["score_material"].get("version", 1) < 4:
         return raw
     first, last = next(s["bars"] for s in e["performance_sections"] if s["bars"][0] == int(key))
-    return keyboard_reading(raw, e["bars"][first - 1 : last], scene.get("keyboard", "outline"),
-                            independent_lines=e["score_material"]["version"] >= 5)
+    result = keyboard_reading(raw, e["bars"][first - 1 : last], scene.get("keyboard", "outline"),
+                              independent_lines=e["score_material"]["version"] >= 5)
+    if e["score_material"]["version"] >= 7:
+        from .choral_reduction import block_passages
+        blocks = block_passages(e)
+        spans = [(bar["start_tick"], bar["start_tick"]+bar["duration_ticks"]) for bar in e["bars"][first-1:last]
+                 if bar["number"] in blocks or scene.get("keyboard") == "block"]
+        for lane in result:
+            result[lane] = [dict(n,end_tick=min([n["end_tick"]]+[a for a,_ in spans if a>n["start_tick"]]))
+                            for n in result[lane] if not any(a<=n["start_tick"]<b for a,b in spans)]
+        reduce_isolated_flourishes(result, e["bars"][first-1:last])
+    return result
+
+
+def reduce_isolated_flourishes(layers, bars):
+    """Keep repeated rhythmic motifs and exposed solo runs. Reduce a solitary rolled chord to one vowel."""
+    from collections import Counter
+    for lane, partner in (("top","inner"),("inner","top")):
+        line=layers[lane]
+        groups=[]
+        patterns=Counter()
+        for bar in bars:
+            start=bar["start_tick"]
+            beat=4*TPQ//bar["denominator"]
+            if bar["denominator"]==8 and bar["numerator"]%3==0:
+                beat*=3
+            stop=start+bar["duration_ticks"]
+            for a in range(start,stop,beat):
+                z=min(a+beat,stop)
+                batch=[n for n in line if a<=n["start_tick"]<z]
+                if not batch:
+                    continue
+                signature=tuple((n["start_tick"]-batch[0]["start_tick"],n["pitch"]-batch[0]["pitch"]) for n in batch)
+                patterns[signature]+=1
+                poly=any(n["start_tick"]<z and n["end_tick"]>a for n in layers[partner])
+                groups.append((a,z,batch,signature,poly))
+        out=[]
+        for a,z,batch,pattern,poly in groups:
+            if len(batch)<3 or not poly or patterns[pattern]>1:
+                out.extend(batch)
+                continue
+            best=max(batch,key=lambda n:(n["end_tick"]-n["start_tick"],n.get("strength",0),-n["start_tick"]))
+            out.append(dict(best,start_tick=a,end_tick=max(z,best["end_tick"])))
+        layers[lane]=out
 
 
 def licensed_keyboard(e, score):

@@ -24,6 +24,7 @@ DEFAULTS = {
                  "game_model_dir": "", "game_language": "en", "instrument_model_dir": "",
                  "alternate_vocal_stem": "", "accompaniment_stem": "", "beat_model": "auto", "word_activity_model": "",
                  "probe_demucs_model": "auto", "roformer_implementation": "", "roformer_config": "", "roformer_checkpoint": "",
+                 "flute_roformer_config": "", "flute_roformer_checkpoint": "",
                  "tempo": 0.0, "meter": "auto", "first_downbeat_seconds": 0.0, "timing_file": "",
                  "timeout_seconds": 7200, "max_audio_seconds": 1200},
     "arrangement": {"title": "A cappella arrangement", "window_bars": 8,
@@ -71,6 +72,8 @@ def load_config(path=None):
         "stems_dir", "alternate_vocal_stem", "accompaniment_stem"
     )):
         raise ValueError("Paired separation derives both views from the input recording")
+    if bool(cfg["analysis"]["flute_roformer_config"]) != bool(cfg["analysis"]["flute_roformer_checkpoint"]):
+        raise ValueError("Supply both the flute separation config and its checkpoint")
     if not cfg["arrangement"]["preserve_harmony"]:
         raise ValueError("This workflow preserves reference harmony; reharmonization is not supported")
     for key in ("max_output_tokens", "max_total_tokens", "max_calls", "max_turns_per_window", "timeout_seconds"):

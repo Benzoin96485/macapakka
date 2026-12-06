@@ -4,6 +4,8 @@ Generate a seven-part a cappella score and rehearsal audio from a recording. The
 
 ## Development entry points
 
+- [《Everytime You Kissed Me》笛声与接句复核](agent_system/docs/STABILITY_REVIEW.md) traces the reported notes to their sources and compares the regenerated score with the artist’s arrangement.
+
 - [《Everytime You Kissed Me》七声部重编](agent_system/docs/SCORE_FIRST_EVALUATION.md) includes the editable MuseScore score, an offline listening comparison, and the held-out transcription results.
 - [先写谱、后演奏的编曲调研](agent_system/docs/SCORE_FIRST_RESEARCH.md) compares the frozen arrangement with an artist's score and tests a score-first MuseScore workflow.
 - [`agent_system/`](agent_system/README.md): current source, installation, configuration, and usage.

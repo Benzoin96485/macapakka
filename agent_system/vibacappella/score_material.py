@@ -326,7 +326,7 @@ def recording_material(e, paths, mix):
     registers = measure_registers(aligned, paths, mix)
     e["notes"].extend(aligned["notes"][observed_count:])
     return dict(
-        version=6,
+        version=8,
         registers=registers,
         frames=bands,
         relatives=relatives(bands),
