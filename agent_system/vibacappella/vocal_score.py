@@ -229,7 +229,7 @@ def realize_score(e, plan, title, max_seconds):
     blocks = {}
     if stable:
         from .choral_reduction import score_reading
-        rows, blocks = score_reading(e, rows, plan["scenes"], plan.get("pedal_lines", ()))
+        rows, blocks = score_reading(e, rows, plan["scenes"], plan.get("pedal_lines", ()), plan.get("roll_references"))
     harmonies = chart(e, rows)
     harmonic_targets = []
     if metrical:
@@ -307,7 +307,7 @@ def realize_score(e, plan, title, max_seconds):
         score["section_directions"][str(first)] = dict(
             scene, bars=[first, last], mode="rubato" if first in rubato else "anchored", pace="measured"
         )
-        keyboard = section_keyboard(e, first, scene)
+        keyboard = section_keyboard(e, first, scene, rows)
         if e["score_material"].get("balance") and keyboard and not any(keyboard.values()):
             keyboard = None
         if gestures and not keyboard:
@@ -383,9 +383,32 @@ def realize_score(e, plan, title, max_seconds):
             stop = base + bar["duration_ticks"] // GRID
             num = bar["number"]
             blocked = num in blocks
+            pitched_roll = (
+                blocks.get(num) == "rolled harmony"
+                and e["score_material"]["version"] >= 10
+            )
+            solo_pickup = False
+            melodic_parts = set()
+            if pitched_roll:
+                from .rolled_harmony import exposed_pickup
+
+                solo_pickup = exposed_pickup(
+                    bar, e["score_material"]["keyboard"][str(first)]
+                )
+                # These singers own their attacks and their rests. Filling a gap in
+                # their line can both hide a real pickup and add a stray final note.
+                melodic_parts = {
+                    p
+                    for p in (scene["top"], scene["inner"])
+                    if any(
+                        v and v["role"] == "instrumental_line"
+                        for v in cells[p][base:stop]
+                    )
+                }
             if blocked:
                 for p in CHOIR:
-                    if blocks[num] == "rolled harmony" and p == scene["top"]:
+                    if blocks[num] == "rolled harmony" and (p == scene["top"] or (
+                            e["score_material"]["version"] >= 10 and p == scene["inner"])):
                         cells[p][base:stop] = [v if v and v["role"] == "instrumental_line" else None
                                                for v in cells[p][base:stop]]
                     else:
@@ -462,12 +485,33 @@ def realize_score(e, plan, title, max_seconds):
                 hi = bisect_right(ends, a)
                 c = harmonies[hi]["candidates"][0]
                 fixed = {i: cells[p][a]["pitch"] for i, p in enumerate(CHOIR) if cells[p][a]}
+                if (
+                    pitched_roll
+                    and a > base
+                    and a not in ends
+                ):
+                    # One sung contour can move over three held vowels. Only revoice
+                    # on a harmonic change or when keeping a note would cross the tune.
+                    for i, part in enumerate(CHOIR):
+                        prior = cells[part][a - 1]
+                        if (
+                            i in fixed
+                            or not prior
+                            or prior["role"] != "harmonic_support"
+                        ):
+                            continue
+                        pitch = prior["pitch"]
+                        if pitch % 12 in c["pcs"] and all(
+                            (j - i) * (pitch - q) >= 0 for j, q in fixed.items()
+                        ):
+                            cells[part][a:b] = [prior] * (b - a)
+                            fixed[i] = pitch
                 active = set(scene["support"]) | {"Bass"}
                 active.update(p for p, offset in entries.items() if a >= base + offset)
                 if cadence and a >= entrance:
                     active.add(cadence)
                 if blocked:
-                    active = set(CHOIR)
+                    active = ({scene["top"]} if solo_pickup else set(CHOIR)) - melodic_parts
                 elif keyboard:
                     # Preserve the silence between distinct keyboard attacks in each assigned line.
                     active -= {scene["top"], scene["inner"]}
@@ -556,7 +600,7 @@ def realize_score(e, plan, title, max_seconds):
                 row[i] = None
     if stable:
         from .choral_reduction import protect_register
-        protect_register(cells, harmonies)
+        protect_register(cells, harmonies, include_bass=e["score_material"]["version"] >= 10)
     if gestures:
         edges = {bar["start_tick"] // GRID for bar in e["bars"]}
         for part in CHOIR:
@@ -568,6 +612,8 @@ def realize_score(e, plan, title, max_seconds):
         notate_foreground(score, e)
     if plan.get("expression"):
         score["expression"] = plan["expression"]
+    if e["score_material"].get("version", 1) >= 10:
+        score["pitched_rolls"] = True
     score["keyboard_sources"] = sorted(picked)
     return score
 
@@ -610,7 +656,7 @@ def audit_reading(score, e, first, last, whistle_confidence):
     gestures = e["score_material"].get("version", 1) >= 4
     for key in e["score_material"]["keyboard"]:
         scene = score["section_directions"][key]
-        assigned = section_keyboard(e, key, scene)
+        assigned = section_keyboard(e, key, scene, score.get("harmonic_reading"))
         for lane, part in (
             ("top", scene["top"]),
             ("inner", scene["inner"]),

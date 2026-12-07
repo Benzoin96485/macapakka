@@ -338,7 +338,7 @@ def recording_material(e, paths, mix):
                         frame[channel] = [round(v*weight) for v in frame[channel]]
     e["notes"].extend(aligned["notes"][observed_count:])
     return dict(
-        version=9,
+        version=10,
         balance=balance,
         registers=registers,
         frames=bands,

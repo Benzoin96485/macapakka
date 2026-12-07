@@ -87,6 +87,36 @@ class PhraseEvidence:
     def __init__(self, e, whistle_confidence=0.8):
         e = notation_view(e)
         self.e = e
+        self.rolls = {}
+        if e["score_material"].get("version", 1) >= 10:
+            from .rolled_harmony import rolled_layers, source_chords
+
+            for section in e["performance_sections"]:
+                first, last = section["bars"]
+                material = e["score_material"]
+                if (
+                    material["balance"]["instrumental"]
+                    .get(str(first), {})
+                    .get("reading")
+                    != "rolled harmony"
+                ):
+                    continue
+                for bar in e["bars"][first - 1 : last]:
+                    layers = rolled_layers(
+                        e, bar, material["keyboard"][str(first)], source_chords(e, bar)
+                    )
+                    self.rolls[bar["number"]] = {
+                        lane: [
+                            [
+                                int((n["start_tick"] - bar["start_tick"]) / GRID),
+                                pitched(n["pitch"]),
+                                int((n["end_tick"] - n["start_tick"]) / GRID),
+                            ]
+                            for n in notes
+                        ]
+                        for lane, notes in layers.items()
+                        if notes
+                    }
         self.starts = [b["start_tick"] // GRID for b in e["bars"]]
         self.instrument = defaultdict(list)
         for n in e["notes"]:
@@ -183,6 +213,8 @@ class PhraseEvidence:
 
     def brief(self, n):
         row = dict(self.compact[n])
+        if n in self.rolls:
+            row["sung_roll_outline_at_pitch_duration"] = self.rolls[n]
         if self.e["score_material"].get("balance"):
             row["recorded_balance"] = balance_brief(self.e, n)
         matches = self.e["score_material"]["relatives"][n - 1]
@@ -209,6 +241,8 @@ class PhraseEvidence:
         )
         if self.e["score_material"].get("balance"):
             result["recorded_balance"] = balance_brief(self.e, n)
+        if n in self.rolls:
+            result["sung_roll_outline_at_pitch_duration"] = self.rolls[n]
         if "possible_pedal_motion" in row:
             result["possible_pedal_motion"] = row["possible_pedal_motion"]
         related = self.e["score_material"]["relatives"][n - 1]
@@ -271,6 +305,8 @@ or transcribe an excerpt. Readings are acoustic observations, not proof of instr
         final_reserve = 23000
         if self.data.e["score_material"].get("version", 1) >= 7:
             final_reserve = max(final_reserve, 12000 * ((len(sections) + 5) // 6))
+        if self.data.e["score_material"].get("version", 1) >= 10:
+            final_reserve += 8500 * len(structural_windows(self.data.e))
         # The reserve includes the written phrase, acoustic profiles and schema in each submission.
         if stage == "transcribe":
             return 4800*remaining + 5800*harmony + 7200*groups + final_reserve
@@ -321,7 +357,8 @@ or transcribe an excerpt. Readings are acoustic observations, not proof of instr
             if not (type(a) is int and type(z) is int and 1 <= a <= z <= len(e["bars"]) and z - a < 8):
                 raise ValueError("Choose one to eight consecutive bars")
             return dict(units="dBFS, one shared scale across layers; offsets from the bar in sixteenths",
-                        bars=[dict(balance_brief(e,n), upper_pitch_strength=upper_prominence(e,n)) for n in range(a,z+1)],
+                        bars=[dict(balance_brief(e,n), upper_pitch_strength=upper_prominence(e,n),
+                                   **({"sung_roll_outline":self.data.rolls[n]} if n in self.data.rolls else {})) for n in range(a,z+1)],
                         windows=[w for w in structural_windows(e) if w["first"] <= z and w["last"] >= a])
         if name == "inspect_wind_phrase":
             a,z=args["first_bar"],args["last_bar"]
@@ -428,8 +465,12 @@ def review_takes(client, store, label, instruction, data, fields, verify, tools,
     instruction += (" Fractions in the printed score are exact sixteenth-note units; 4/3 is a triplet eighth. "
                     "The phrase comparison distinguishes independently sourced attacks from untraced short notes.")
     if available_tokens(client, store) >= reserve or store.path("agent/composition/" + label + ".json").is_file():
-        return request(client, store, label, instruction, dict(data, phrase_comparisons=comparisons),
-                       fields, verify, tools)
+        try:
+            return request(client, store, label, instruction, dict(data, phrase_comparisons=comparisons),
+                           fields, verify, tools)
+        except RuntimeError as error:
+            if "LLM budget exhausted" not in str(error):
+                raise
     # The same two real renders and all written parts remain available under a finite model budget.
     picked = [r["first"] for r in comparisons if acoustic_choice(r["first_take"], r["second_take"])]
     answer = dict(replace_bars=[], replace_scenes=[], use_alternate=picked, apply=[], retract=[],
@@ -737,6 +778,12 @@ def direct(client, store, cfg, e):
                   "Use one harmonic arrival for the final release. Check the last sung pitch against the next entrance. "
                   "The wind's actual pitched line has priority over coincident vocal or piano peaks. "
                   "Use inspect_wind_phrase for rival pitches and trace_sung_bar after a score is rendered.")
+    if e["score_material"].get("version", 1) >= 10:
+        style += (
+            " In a roll, sing the ringing upper contour over held inner parts. Keep an audible change of harmony "
+            "on its own beat, or one stable harmony while a neighbour or passing note resolves. Check both sides of a barline "
+            "against the sounding bass, guide tones and melody. Only call for a new chord when the accompaniment changes."
+        )
     functions = block_passages(e) if stable else {}
     overview = []
     for s in sections:
@@ -774,6 +821,8 @@ def direct(client, store, cfg, e):
         plan = first_reading(client, store, cfg, e, tools, book, overview, style, scene_schema)
     edits = set(plan["vocal_edits"])
     arr = cfg["arrangement"]
+    from .passage_writing import preliminary_reviewer
+    reviewer = preliminary_reviewer(client, e)
     draft = realize_score(e, plan, arr["title"], arr["max_phrase_seconds"])
     store.write("agent/phrase-score/first-reading.json", plan)
     measured = render_reading(store, cfg, draft, "phrase-readback")
@@ -829,7 +878,7 @@ def direct(client, store, cfg, e):
                     second_take=measured_take(alt_score, right, alt_mix, alternate_issues, a, z)))
         remaining_groups = (len(sections) - ix + 1) // 2
         answer = review_takes(
-            client,
+            reviewer,
             store,
             f"readback-{first:03}",
             "Independently examine the actual sung score in sixteenths offset:length:pitch with ~ for ties from prior against "
@@ -1008,7 +1057,7 @@ def direct(client, store, cfg, e):
                 label = f"verify-{offered[0]:03}" if stable else "verify-gestures"
                 try:
                     result = request(
-                        client, store, label,
+                        reviewer, store, label,
                         "Compare the actual post-edit score and its measured rehearsal with the alternative. "
                         "Preserve the source tune and modulation. Select the alternate only for an improvement over "
                         "the current sung phrase. Explain any remaining flagged pitch against the source or name it "
@@ -1063,6 +1112,11 @@ def direct(client, store, cfg, e):
             if balanced:
                 from .passage_writing import write_and_review
                 before_mix = render_reading(store, cfg, approved, "phrase-selected") if selected else current_mix
+                if e["score_material"].get("version", 1) >= 10:
+                    final["roll_references"] = {
+                        num: draft["harmonic_reading"][int(num)-1]["chords"]
+                        for num, kind in draft["choral_blocks"].items() if kind == "rolled harmony"
+                    }
                 final, approved, receipt = write_and_review(client, store, cfg, e, final, approved, before_mix, tools)
                 answer["passage_writing"] = receipt
             residual = listening_risks(approved)

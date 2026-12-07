@@ -184,6 +184,80 @@ class AcousticTests(unittest.TestCase):
             with patch("vibacappella.phrase_director.realize_score", return_value={}):
                 self.assertIsNone(checkpoint_reading(client, store, cfg, e))
 
+    def test_confirmed_pedal_survives_a_new_arrival_and_collective_breath(self):
+        from vibacappella.harmonic_reading import chord_name
+        from vibacappella.passage_writing import realize_decisions
+
+        for root, inner in ((0, "Alto"), (5, "Tenor")):
+            bars = [
+                dict(number=i + 1, start_tick=3 * i * TPQ, duration_ticks=3 * TPQ)
+                for i in range(3)
+            ]
+            e = dict(
+                bars=bars,
+                performance_sections=[dict(role="voice", bars=[1, 3])],
+                score_material=dict(
+                    version=10, keyboard={}, balance=dict(instrumental={})
+                ),
+            )
+            names = [chord_name(root, q, root) for q in ("sus4", "", "sus2")]
+            rows = [
+                dict(bar=i + 1, chords=[dict(at=0, symbol=name)], figures=[])
+                for i, name in enumerate(names)
+            ]
+            line = dict(
+                first=1,
+                last=3,
+                root=root,
+                qualities=["sus4", "", "sus2"],
+                notes=[65 + root, 64 + root, 62 + root],
+            )
+            plan = dict(bars=rows, pedal_lines=[line], scenes=[dict(inner=inner)])
+            replacement = [
+                dict(rows[0], chords=[dict(at=0, symbol=names[1])]),
+                dict(rows[1], figures=[dict(part="Soprano", notes=[])]),
+            ]
+            rests = [
+                dict(part=inner, bar=2, at=0, length=5),
+                dict(part=inner, bar=2, at=5, length=5),
+                dict(part=inner, bar=3, at=11, length=1),
+                dict(part="Bass", bar=2, at=0, length=8),
+            ]
+            window = [dict(entry=1)]
+            out = realize_decisions(
+                e, plan, window, {1: dict(bars=replacement, arcs=[], rests=rests)}
+            )
+            self.assertEqual(out["bars"], rows)
+            self.assertEqual(out["retained_register_bars"], [1, 2])
+            self.assertEqual(out["conducted_rests"], rests[2:])
+            self.assertEqual(plan["bars"][0]["chords"][0]["symbol"], names[0])
+
+    def test_long_score_keeps_funds_for_both_mandatory_passage_reads(self):
+        from types import SimpleNamespace
+        from vibacappella.passage_writing import preliminary_reviewer
+
+        bars = [
+            dict(number=n, start_tick=(n - 1) * 4 * TPQ, duration_ticks=4 * TPQ)
+            for n in range(1, 81)
+        ]
+        evidence = dict(
+            bars=bars,
+            performance_sections=[dict(bars=[1, 80], role="voice")],
+            rehearsal_marks=[
+                dict(bar=n, fifths=2 if n % 8 == 1 else -2) for n in range(1, 80, 4)
+            ],
+            score_material=dict(version=10, balance=dict(instrumental={})),
+        )
+        composer = SimpleNamespace(cfg=dict(max_total_tokens=600000))
+        reviewer = preliminary_reviewer(composer, evidence)
+        self.assertGreater(reviewer.cfg["max_total_tokens"], 0)
+        self.assertLess(
+            reviewer.cfg["max_total_tokens"], composer.cfg["max_total_tokens"]
+        )
+        self.assertEqual(composer.cfg["max_total_tokens"], 600000)
+        evidence["rehearsal_marks"] = evidence["rehearsal_marks"][:2]
+        self.assertIs(preliminary_reviewer(composer, evidence), composer)
+
     def test_every_midphrase_modulation_gets_an_editable_arrival(self):
         bars = [
             dict(number=i + 1, start_tick=i * 4 * TPQ, duration_ticks=4 * TPQ)

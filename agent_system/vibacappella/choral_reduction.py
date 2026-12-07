@@ -32,9 +32,16 @@ def block_passages(e):
             lanes.get("top")
         )
         if balance:
-            if balance["instrumental"].get(str(a), {}).get("reading") == "rolled harmony":
+            identity = balance["instrumental"].get(str(a), {}).get("reading")
+            if identity == "rolled harmony":
                 result.update((i, "rolled harmony") for i in range(a, z + 1))
-                if z == len(e["bars"]):
+            if z == len(e["bars"]) and identity:
+                if e["score_material"].get("version", 1) >= 10:
+                    from .rolled_harmony import fading_release
+
+                    if fading_release(e, e["bars"][-1], lanes):
+                        result[z] = "final chord"
+                elif identity == "rolled harmony":
                     result[z] = "final chord"
             continue
         if chordal and not s.get("drums"):
@@ -111,7 +118,68 @@ def held_symbol(chords, frames, final=False):
     return chord_name(root, quality, bass)
 
 
-def score_reading(e, rows, scenes, recorded_pedals=()):
+def supported_harmonic_rhythm(e, bar, chords, before=None, after=None):
+    """Keep a real anticipation across the barline; absorb an isolated, unsupported chord blip."""
+    from .rolled_harmony import pulse
+
+    if len(chords) < 2:
+        return chords
+    i = bar["number"] - 1
+    material = e["score_material"]
+    beat = pulse(bar) // GRID
+    end = bar["duration_ticks"] // GRID
+    balance, frames = material["balance"]["bars"][i], material["frames"][i]
+
+    def matches(a, b):
+        return a is not None and b is not None and parse(a) == parse(b)
+
+    accepted = []
+    for j, event in enumerate(chords):
+        at, symbol = event["at"], event["symbol"]
+        following = chords[j + 1] if j + 1 < len(chords) else None
+        stop = following["at"] if following else end
+        root, quality, bass = parse(symbol)
+        keep = stop - at >= beat or matches(
+            symbol, after if following is None else following["symbol"]
+        )
+        keep |= matches(symbol, accepted[-1]["symbol"] if accepted else before)
+        if not keep:
+            ix = bisect_right(balance["at"], at) - 1
+            guides = list(balance["chord_readers"][ix].values())
+            support = sum(parse(g)[:2] == (root, quality) for g in guides)
+            low = frames[at:stop]
+            db = balance["dbfs"]
+            clear_bass = "bass" in db and db["bass"][ix] >= db["accompaniment"][ix] - 16
+            fundamental = (
+                clear_bass
+                and sum(
+                    f[3][bass] > 0
+                    and f[3][bass] >= 0.85 * max(f[3])
+                    and f[0][bass] >= 0.65 * max(f[0])
+                    for f in low
+                )
+                > len(low) * 0.6
+            )
+            keep = support >= 2 or (support and fundamental)
+        if not keep:
+            symbol = (
+                accepted[-1]["symbol"]
+                if accepted
+                else before
+                if before
+                and following
+                and following["at"] < beat
+                and matches(before, following["symbol"])
+                else following["symbol"]
+                if following
+                else symbol
+            )
+        if not accepted or not matches(accepted[-1]["symbol"], symbol):
+            accepted.append(dict(at=at, symbol=symbol))
+    return accepted
+
+
+def score_reading(e, rows, scenes, recorded_pedals=(), roll_references=None):
     purposes = block_passages(e)
     balance = e["score_material"].get("balance")
     pedal_bars = {i for line in recorded_pedals for i in range(line["first"],line["last"]+1)}
@@ -130,10 +198,46 @@ def score_reading(e, rows, scenes, recorded_pedals=()):
         num = bar["number"]
         if balance and num not in pedal_bars:
             from .ensemble_balance import structural_chords, supported_figures
-            row = dict(row, chords=structural_chords(e, num, row["chords"]))
+
+            chords = structural_chords(e, num, row["chords"])
+            if e["score_material"].get("version", 1) >= 10:
+                chords = supported_harmonic_rhythm(
+                    e,
+                    bar,
+                    chords,
+                    output[-1]["chords"][-1]["symbol"] if output else None,
+                    rows[num]["chords"][0]["symbol"] if num < len(rows) else None,
+                )
+            row = dict(row, chords=chords)
             row["figures"] = supported_figures(e, num, row)
+        if (
+            purposes.get(num) == "rolled harmony"
+            and e["score_material"]["version"] >= 10
+        ):
+            from .rolled_harmony import corroborated_roll, roll_chart
+
+            chords = roll_chart(e, bar, row["chords"])
+            if roll_references:
+                chords = corroborated_roll(e, bar, chords, roll_references.get(str(num)))
+            output.append(dict(row, chords=chords, figures=[]))
+            continue
         if num in purposes:
             symbol = held_symbol(row["chords"], frames, purposes[num] == "final chord")
+            if (
+                e["score_material"].get("version", 1) >= 10
+                and purposes[num] == "final chord"
+            ):
+                from .ensemble_balance import agreed_triad
+
+                votes = balance["bars"][num - 1]
+                agreed = [agreed_triad(votes, t, frames) for t in votes["at"]]
+                for interpretation in reversed(agreed):
+                    if interpretation and agreed.count(interpretation) * 2 > len(
+                        agreed
+                    ):
+                        root, quality = interpretation
+                        symbol = chord_name(root, quality, root)
+                        break
             output.append(dict(row, chords=[dict(at=0, symbol=symbol)], figures=[]))
             continue
         beat = max(1, 4 * TPQ // bar["denominator"] // GRID)
@@ -157,12 +261,12 @@ def score_reading(e, rows, scenes, recorded_pedals=()):
     return output, purposes
 
 
-def protect_register(cells, harmonies):
+def protect_register(cells, harmonies, *, include_bass=False):
     """Fit the entire written part, including the join between arranged figures and fixed source lines."""
     from .reduction import runs
 
     ends = [h["end_tick"] // GRID for h in harmonies]
-    for i, part in enumerate(CHOIR[:3]):
+    for i, part in enumerate(CHOIR if include_bass else CHOIR[:3]):
         lo, hi = singing_range(part)
         notes = list(runs(cells[part]))
         if not notes:
@@ -176,7 +280,20 @@ def protect_register(cells, harmonies):
             ]
             if n["role"] == "editorial" and not n["source_ids"]:
                 pcs.update(chord["pcs"])
-            choices = [p for p in range(lo, hi + 1) if p % 12 in pcs]
+            # E2 and neighbouring notes can connect an inferred bass by step.
+            # Leave a traced instrumental bass in its measured singing octave.
+            if part == "Bass":
+                choices = (
+                    [original]
+                    if n["source_ids"]
+                    else [
+                        p
+                        for p in range(min(40, original), max(54, original) + 1)
+                        if p % 12 in pcs
+                    ]
+                )
+            else:
+                choices = [p for p in range(lo, hi + 1) if p % 12 in pcs]
             neighbours = [
                 (j, cells[other][a:b]) for j, other in enumerate(CHOIR) if j != i
             ]
@@ -316,9 +433,24 @@ def listening_risks(score):
                     )
                 )
         for num, events in by_bar.items():
-            if num in block and any(n["start"] > starts[num - 1] and not (
+            structural_attacks = (
+                {
+                    starts[num - 1] + v["at"] * GRID
+                    for v in score["harmonic_reading"][num - 1]["chords"]
+                }
+                if score.get("pitched_rolls")
+                else set()
+            )
+            if num in block and any(
+                n["start"] > starts[num - 1]
+                and n["start"] not in structural_attacks
+                and not (
                     score["choral_blocks"].get(str(num)) == "rolled harmony"
-                    and n["role"] == "instrumental_line" and n["source_ids"]) for n in events):
+                    and n["role"] == "instrumental_line"
+                    and n["source_ids"]
+                )
+                for n in events
+            ):
                 issues.append(
                     dict(bar=num, part=part, code="extra attack in block chord")
                 )

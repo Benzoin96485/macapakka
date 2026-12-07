@@ -141,7 +141,7 @@ def melody_over_roll(lanes, bar):
     return [dict(notes[i], end_tick=min(end, notes[i]["end_tick"])) for i in sorted(kept)]
 
 
-def section_keyboard(e, key, scene):
+def section_keyboard(e, key, scene, readings=None):
     raw = e["score_material"]["keyboard"].get(str(key))
     if not raw or e["score_material"].get("version", 1) < 4:
         return raw
@@ -150,6 +150,21 @@ def section_keyboard(e, key, scene):
     balance = e["score_material"].get("balance")
     if balance:
         identity = balance["instrumental"].get(str(key), {}).get("reading")
+        if identity == "rolled harmony" and e["score_material"]["version"] >= 10:
+            from .rolled_harmony import fading_release, rolled_layers, source_chords
+
+            result = {lane: [] for lane in ("top", "inner", "foot")}
+            for bar in e["bars"][first - 1 : last]:
+                if bar["number"] == len(e["bars"]) and fading_release(e, bar, raw):
+                    break
+                chords = (
+                    readings[bar["number"] - 1]["chords"]
+                    if readings
+                    else source_chords(e, bar)
+                )
+                for lane, notes in rolled_layers(e, bar, raw, chords).items():
+                    result[lane].extend(notes)
+            return result
         if identity == "atmospheric texture":
             return {lane: [] for lane in raw}
         if identity != "rolled harmony" and treatment == "block":
@@ -165,6 +180,10 @@ def section_keyboard(e, key, scene):
             result[lane] = [dict(n,end_tick=min([n["end_tick"]]+[a for a,_ in spans if a>n["start_tick"]]))
                             for n in result[lane] if not any(a<=n["start_tick"]<b for a,b in spans)]
         reduce_isolated_flourishes(result, e["bars"][first-1:last])
+        if e["score_material"]["version"] >= 10 and result.get("foot"):
+            from .rolled_harmony import supported_bass
+
+            result["foot"] = supported_bass(e,e["bars"][first-1:last],result["foot"])
         if balance and identity == "rolled harmony":
             for bar in e["bars"][first-1:last]:
                 if blocks.get(bar["number"]) == "rolled harmony":

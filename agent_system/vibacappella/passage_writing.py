@@ -4,11 +4,12 @@ import json
 from collections import defaultdict
 from copy import copy, deepcopy
 
-from .choral_reduction import listening_risks
+from .choral_reduction import block_passages, listening_risks
 from .composition import INTEGER, STRING, array, choice, record
 from .ensemble_balance import balance_brief, structural_windows, upper_prominence
 from .ensemble_expression import BACKING, LEVELS
 from .gesture_review import render_reading
+from .harmonic_reading import chord_name, parse
 from .music import GRID
 from .storage import digest
 from .tool_dialogue import request
@@ -64,6 +65,23 @@ def batches(windows):
         yield ordinary
 
 
+def preliminary_reviewer(client, evidence):
+    """Keep enough of a long score's token budget for its required writing and readback."""
+    cap = client.cfg.get("max_total_tokens")
+    if not cap or evidence["score_material"].get("version", 1) < 10:
+        return client
+    windows = commissions(evidence)
+    groups = list(batches(windows))
+    if len(groups) <= 12:
+        return client
+    # Each group receives its own score-and-source brief in both passes.
+    # Multiple windows add pitches, nearby harmony, dynamics and their answers.
+    reserved = 2 * (3600 * len(groups) + 1100 * len(windows))
+    reviewer = copy(client)
+    reviewer.cfg = dict(client.cfg, max_total_tokens=max(1, cap - reserved))
+    return reviewer
+
+
 def arc_ticks(e, arc):
     bars = e["bars"]
     return (
@@ -117,15 +135,83 @@ def check_commission(e, group, submitted, writing):
                 )
 
 
+def confirmed_guides(e, plan):
+    """Identify harmony and assigned singers already corroborated in the recorded register."""
+    if e.get("score_material", {}).get("version", 1) < 10 or not plan.get(
+        "pedal_lines"
+    ):
+        return {}
+    blocks = block_passages(e)
+    result = {}
+    for line in plan["pedal_lines"]:
+        first, last = line["first"], line["last"]
+        bars = range(first, last + 1)
+        if any(n in blocks for n in bars):
+            continue
+        covering = [
+            (section, scene)
+            for section, scene in zip(
+                e["performance_sections"], plan["scenes"], strict=True
+            )
+            if section["bars"][0] <= last and first <= section["bars"][1]
+        ]
+        singer = (
+            None
+            if any(s["role"] == "instrumental" for s, _ in covering)
+            else covering[0][1]["inner"]
+        )
+        root = line["root"]
+        for num, quality, pitch in zip(
+            bars, line["qualities"], line["notes"], strict=True
+        ):
+            result[num] = dict(
+                chord=chord_name(root, quality, root),
+                singer=singer,
+                recorded_midi=pitch,
+            )
+    return result
+
+
 def realize_decisions(e, plan, windows, decisions):
     out = deepcopy(plan)
     expression = defaultdict(list)
     rests = []
+    guides = confirmed_guides(e, plan)
+    retained = set()
+    for num, guide in guides.items():
+        out["bars"][num - 1]["chords"] = [dict(at=0, symbol=guide["chord"])]
     for w in windows:
         d = decisions[w["entry"]]
+        silent = defaultdict(set)
+        for rest in d["rests"]:
+            num = rest["bar"]
+            if num in guides and guides[num]["singer"] == rest["part"]:
+                silent[num].update(range(rest["at"], rest["at"] + rest["length"]))
+        # Keep space for a breath, but do not mute the measured line and replace
+        # it with a different voicing in the same edit.
+        erased = {
+            n
+            for n, cells in silent.items()
+            if 2 * len(cells) * GRID > e["bars"][n - 1]["duration_ticks"]
+        }
+        retained.update(erased)
         for row in d["bars"]:
-            out["bars"][row["bar"] - 1] = row
-        rests.extend(d["rests"])
+            num = row["bar"]
+            if num in guides and (
+                num in erased
+                or any(
+                    parse(c["symbol"]) != parse(guides[num]["chord"])
+                    for c in row["chords"]
+                )
+            ):
+                retained.add(num)
+                continue
+            out["bars"][num - 1] = row
+        rests.extend(
+            r
+            for r in d["rests"]
+            if r["bar"] not in erased or r["part"] != guides[r["bar"]]["singer"]
+        )
         for arc in d["arcs"]:
             a, z = arc_ticks(e, arc)
             for p in BACKING if arc["part"] == "SATB" else [arc["part"]]:
@@ -141,6 +227,8 @@ def realize_decisions(e, plan, windows, decisions):
         p: sorted(arcs, key=lambda arc: arc["start"]) for p, arcs in expression.items()
     }
     out["conducted_rests"] = rests
+    if retained:
+        out["retained_register_bars"] = sorted(retained)
     return out
 
 
@@ -202,6 +290,7 @@ def write_and_review(client, store, cfg, e, plan, before, previous_mix, tools):
     drafted = {}
     draft_risks = set()
     groups = list(batches(windows))
+    guides = confirmed_guides(e, plan)
     for reviewing in (False, True):
         stage = "passagereview" if reviewing else "passagewrite"
         receipts = []
@@ -232,6 +321,12 @@ def write_and_review(client, store, cfg, e, plan, before, previous_mix, tools):
                             rehearsal_attacks=measured["Full_Mix"][num - 1]["attacks"],
                         )
                     )
+                    original_roll = plan.get("roll_references", {}).get(str(num))
+                    if original_roll:
+                        baseline[-1]["first_harmonic_reading_of_roll"] = dict(chords=original_roll,
+                            direction="Preserve the transcribed root unless the recorded bass, chord readers or distinctly pitched upper triad support changing it.")
+                    if num in guides:
+                        baseline[-1]["recorded_pedal"] = dict(guides[num], direction="Keep this measured harmony and its sustained guide audible on the assigned part.")
                 context.append(
                     dict(
                         **w,
@@ -260,7 +355,17 @@ def write_and_review(client, store, cfg, e, plan, before, previous_mix, tools):
             probes = (
                 tools if can_probe_this_pass and available_tokens(client, store) > 17500 * remaining else None
             )
-            compact = probes is None
+            # Longer scores need a complete independent second read of every key change.
+            # Reserve the detailed spectra for probes; the compact brief retains pitch and level by beat.
+            long_score = (
+                e["score_material"].get("version", 1) >= 10 and len(groups) > 12
+            )
+            if long_score and (
+                reviewing
+                or not any(w["kind"] in ("modulation", "rolled harmony") for w in group)
+            ):
+                probes = None
+            compact = probes is None or long_score
             checkpoint = "agent/composition/" + label + ".turns.json"
             if store.path(checkpoint).is_file():
                 # A restart must preserve completed or pending musical decisions at their original budget.
@@ -355,5 +460,7 @@ def write_and_review(client, store, cfg, e, plan, before, previous_mix, tools):
         written_risks=sorted(risks),
         result=digest(current),
     )
+    if result_plan.get("retained_register_bars"):
+        receipt["retained_register_bars"] = result_plan["retained_register_bars"]
     store.write("agent/phrase-score/passage-writing.json", receipt)
     return result_plan, current, digest(receipt)
