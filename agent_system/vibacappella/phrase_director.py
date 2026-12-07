@@ -7,6 +7,7 @@ from fractions import Fraction
 
 from .agent import schema
 from .composition import INTEGER, STRING, array, choice, record
+from .ensemble_balance import balance_brief, structural_windows, upper_prominence
 from .harmonic_reading import FORMAT, check_reading, pedal_movements, rank_triads
 from .music import DRUMS, GRID, NAMES, PARTS, seconds_to_tick, singing_range, tick_to_seconds
 from .recording_tools import RecordingTools
@@ -60,6 +61,15 @@ independent recorded attack justifies singing it. Sustain common tones across ch
 against the slowest changing fundamentals and the soprano against the preceding and following phrase.
 Give an upper singer a connected line or a musically timed rest. Underlay decisions place a wordless countervoice
 under an identified wind solo. Keep a genuine simultaneous lyric on Lead and the wind tune on Whistle."""
+
+
+def harmonic_grammar(e):
+    if not e["score_material"].get("balance"):
+        return GRAMMAR
+    return GRAMMAR.replace(
+        "Express a pedal's moving inner voice as actual chord states at the sung attack positions, including sub-beat changes when heard.",
+        "A moving upper voice can be a sung figure over one triad. Keep a change of chord only when the other sounding voices support it.",
+    )
 
 
 def named(profile, top):
@@ -173,6 +183,8 @@ class PhraseEvidence:
 
     def brief(self, n):
         row = dict(self.compact[n])
+        if self.e["score_material"].get("balance"):
+            row["recorded_balance"] = balance_brief(self.e, n)
         matches = self.e["score_material"]["relatives"][n - 1]
         if matches:
             fit, j, shift = matches[0]
@@ -195,6 +207,8 @@ class PhraseEvidence:
             registered_beats=[" / ".join(frame) for frame in row["half_beats"][::2]],
             keyboard=row["piano_attacks"],
         )
+        if self.e["score_material"].get("balance"):
+            result["recorded_balance"] = balance_brief(self.e, n)
         if "possible_pedal_motion" in row:
             result["possible_pedal_motion"] = row["possible_pedal_motion"]
         related = self.e["score_material"]["relatives"][n - 1]
@@ -239,6 +253,9 @@ or transcribe an excerpt. Readings are acoustic observations, not proof of instr
                 "the recording, or inspect the actual score."
             )
 
+        if data.e["score_material"].get("balance"):
+            self.guidance += " Use inspect_ensemble_balance to hear which layers lead, swell or release around a handover; dBFS is on a shared scale."
+
     def reserve_for_completion(self, label):
         """Reserve one submission per remaining phrase and a final evidence check before optional probes."""
         if self.data.e["score_material"].get("version", 1) < 4 or "-" not in label:
@@ -277,6 +294,9 @@ or transcribe an excerpt. Readings are acoustic observations, not proof of instr
 
     def schemas(self):
         return [
+            *([schema("inspect_ensemble_balance", "Compare recorded beat levels in dBFS and the two independent harmony readings across a phrase.",
+                      {"first_bar":INTEGER,"last_bar":INTEGER},["first_bar","last_bar"])]
+               if self.data.e["score_material"].get("balance") else []),
             *([schema("inspect_wind_phrase","Read measured wind pitches, alternate pitches, recording times and separator views.",
                       {"first_bar":INTEGER,"last_bar":INTEGER},["first_bar","last_bar"]),
                schema("trace_sung_bar","Trace attacks and tied notes to their sources and check their overlap with the bass.",
@@ -295,6 +315,14 @@ or transcribe an excerpt. Readings are acoustic observations, not proof of instr
         ]
 
     def dispatch(self, name, args):
+        if name == "inspect_ensemble_balance":
+            a, z = args["first_bar"], args["last_bar"]
+            e = self.data.e
+            if not (type(a) is int and type(z) is int and 1 <= a <= z <= len(e["bars"]) and z - a < 8):
+                raise ValueError("Choose one to eight consecutive bars")
+            return dict(units="dBFS, one shared scale across layers; offsets from the bar in sixteenths",
+                        bars=[dict(balance_brief(e,n), upper_pitch_strength=upper_prominence(e,n)) for n in range(a,z+1)],
+                        windows=[w for w in structural_windows(e) if w["first"] <= z and w["last"] >= a])
         if name == "inspect_wind_phrase":
             a,z=args["first_bar"],args["last_bar"]
             if not (type(a) is int and type(z) is int and 1<=a<=z<=len(self.data.starts) and z-a<8):
@@ -442,6 +470,8 @@ def review_harmony(client, store, book, plan):
                 keyboard=row["piano_attacks"],
                 melody=row["vocal_attacks"],
             )
+            if book.e["score_material"].get("balance"):
+                info["recorded_balance"] = balance_brief(book.e, n)
             if book.e["score_material"].get("registers"):
                 info["absolute_register"] = book.register_peaks(n)
             if "possible_pedal_motion" in row:
@@ -468,7 +498,7 @@ def review_harmony(client, store, book, plan):
             "supporting voice actually moves. A passing tone over a triad does not require a new chord or extended chord. "
             "A slash needs a structural bass. Prefer a simple sustained interpretation where the sounding notes support it. "
             "Check entrances and modulations against both neighbours. Return only revised full bar readings, with a brief "
-            "account of the instrumental evidence. Offsets are sixteenths, the first state is 0. " + GRAMMAR,
+            "account of the instrumental evidence. Offsets are sixteenths, the first state is 0. " + harmonic_grammar(book.e),
             dict(first=first, last=last, bars=context),
             dict(
                 replace=array(record(bar=INTEGER, chords=array(record(at=INTEGER, symbol=STRING)))),
@@ -542,63 +572,11 @@ def connected_figures(book, plan):
     return removed
 
 
-def direct(client, store, cfg, e):
-    book = PhraseEvidence(e, cfg["arrangement"]["whistle_min_confidence"])
-    recording = RecordingTools(store, store, cfg, book.e)
-    tools = PassageTools(recording, book)
-    sections = e["performance_sections"]
-    bars = e["bars"]
+def first_reading(client, store, cfg, e, tools, book, overview, style, scene_schema):
+    sections, bars = e["performance_sections"], e["bars"]
     modern = e["score_material"].get("version", 1) >= 4
-    scene_schema = record(**SCENE["properties"], keyboard=choice(*TREATMENTS)) if modern else SCENE
-    style = VOCAL_STYLE if modern else ""
-    if e["score_material"].get("version", 1) >= 5:
-        style += (" Compose an ensemble phrase with a named rhythmic job for each accompanying singer. "
-                  "Pulse transfers recorded kicks to Bass; lift also gives an upper singer the answering accent. "
-                  "Reserve held for a sustained bed, a quieter verse, or an exposed cadence. Let pedal, "
-                  "moving guide tone and short instrumental reply take turns. Preserve complete contours. "
-                  "The singers share a single conducting gesture through exposed rubato.")
-    if e["score_material"].get("version", 1) >= 6:
-        style += (" The sounding pitched accompaniment can license a three-voice backing under the solo. "
-                  "Choose which singer carries the sustained guide tone, which has the rhythmic answer, and which "
-                  "quotes the source. Write a full-choir arrival where the recording has a collective accent. "
-                  "Carry a common tone or lead by step into a new key, and preserve genuine exposed solos.")
-    stable = e["score_material"].get("version",1)>=7
-    if stable:
-        style += (" At a rolled keyboard introduction, instrumental handover, modulation approach or closing cadence, "
-                  "reduce to shared sustained chord members. A ringing overtone is not a new bass or syllable. "
-                  "Use one harmonic arrival for the final release. Check the last sung pitch against the next entrance. "
-                  "The wind's actual pitched line has priority over coincident vocal or piano peaks. "
-                  "Use inspect_wind_phrase for rival pitches and trace_sung_bar after a score is rendered.")
+    stable = e["score_material"].get("version", 1) >= 7
     functions = block_passages(e) if stable else {}
-    overview = []
-    for s in sections:
-        first = s["bars"][0]
-        lanes = e["score_material"]["keyboard"].get(str(first), {})
-        overview.append(
-            dict(
-                bars=s["bars"],
-                role=s["role"],
-                level=s["relative_level"],
-                drums=s["drums"],
-                recorded_drum_phases=drum_phases(e, s),
-                related=s.get("related_phrase"),
-                **({"conducting_gestures": {i:purpose for i,purpose in functions.items() if first<=i<=s["bars"][1]}}
-                   if stable else {}),
-                measured_layers={k: len(v) for k, v in lanes.items()},
-                meter=[bars[first - 1]["numerator"], bars[first - 1]["denominator"]],
-            )
-        )
-    if modern:
-        for section, entry in zip(sections, overview, strict=True):
-            key = section["bars"][0]
-            entry["typical_minimum_cells"] = typical_subdivision(e)
-            if str(key) in e["score_material"]["keyboard"]:
-                entry["keyboard_takes"] = {
-                    name: {
-                        lane: len(vals) for lane, vals in section_keyboard(e, key, {"keyboard": name}).items()
-                    }
-                    for name in TREATMENTS
-                }
     scenes = []
     for ix in range(0, len(sections), 12):
         batch = sections[ix : ix + 12]
@@ -686,7 +664,7 @@ def direct(client, store, cfg, e):
             "upper note moves under a stationary root, inspect the individual attacks if the half-beat profile blurs them. "
             "Read the whole vocal phrase. Apply or retract the listed vocal decisions when supported by independent attacks, "
             "syllables, continuous pitches and rests. Defaults are already active. Empty lists preserve them. "
-            + GRAMMAR
+            + harmonic_grammar(e)
             + style,
             context,
             fields,
@@ -706,6 +684,95 @@ def direct(client, store, cfg, e):
         plan["isolated_figure_review"] = connected_figures(book, plan)
     if modern:
         plan["singing_revisions"] = singable_readings(book, plan)
+    return plan
+
+
+def checkpoint_reading(client, store, cfg, e):
+    """Resume the first reading of this run only when its actual rehearsal still reproduces."""
+    file = "agent/phrase-score/first-reading.json"
+    measured = "work/phrase-readback/measured.json"
+    cast = "agent/composition/cast-001.json"
+    if not all(store.path(path).is_file() for path in (file, measured, cast)):
+        return None
+    saved = store.read(file)
+    if saved["evidence_digest"] != digest(e) or store.read(cast).get("model") != client.model:
+        return None
+    arr = cfg["arrangement"]
+    score = realize_score(e, saved, arr["title"], arr["max_phrase_seconds"])
+    return saved if digest(score) == store.read(measured)["score"] else None
+
+
+def direct(client, store, cfg, e):
+    book = PhraseEvidence(e, cfg["arrangement"]["whistle_min_confidence"])
+    recording = RecordingTools(store, store, cfg, book.e)
+    tools = PassageTools(recording, book)
+    sections = e["performance_sections"]
+    bars = e["bars"]
+    modern = e["score_material"].get("version", 1) >= 4
+    scene_schema = record(**SCENE["properties"], keyboard=choice(*TREATMENTS)) if modern else SCENE
+    style = VOCAL_STYLE if modern else ""
+    if e["score_material"].get("version", 1) >= 5:
+        style += (" Compose an ensemble phrase with a named rhythmic job for each accompanying singer. "
+                  "Pulse transfers recorded kicks to Bass; lift also gives an upper singer the answering accent. "
+                  "Reserve held for a sustained bed, a quieter verse, or an exposed cadence. Let pedal, "
+                  "moving guide tone and short instrumental reply take turns. Preserve complete contours. "
+                  "The singers share a single conducting gesture through exposed rubato.")
+    if e["score_material"].get("version", 1) >= 6:
+        style += (" The sounding pitched accompaniment can license a three-voice backing under the solo. "
+                  "Choose which singer carries the sustained guide tone, which has the rhythmic answer, and which "
+                  "quotes the source. Write a full-choir arrival where the recording has a collective accent. "
+                  "Carry a common tone or lead by step into a new key, and preserve genuine exposed solos.")
+    stable = e["score_material"].get("version",1)>=7
+    balanced = bool(e["score_material"].get("balance"))
+    if balanced:
+        style += (" Distinguish a rolled chord from a featured tune and an abstract opening. For a diffuse introduction, "
+                  "compose a short singable motif or staggered answer in the recording's register, pulse and atmosphere. "
+                  "Let a single foreground emerge against quieter sustained vowels. Preserve clearly played melodic detail. "
+                  "Read absolute stem levels and the independent chord guides before assigning a register peak to Bass or a chord. "
+                  "Give each modulation a preparation, common tone or stepwise guide, and a clear arrival; shape the preceding breath. "
+                  "Use inspect_ensemble_balance and compare the result on both sides of the entrance.")
+    elif stable:
+        style += (" At a rolled keyboard introduction, instrumental handover, modulation approach or closing cadence, "
+                  "reduce to shared sustained chord members. A ringing overtone is not a new bass or syllable. "
+                  "Use one harmonic arrival for the final release. Check the last sung pitch against the next entrance. "
+                  "The wind's actual pitched line has priority over coincident vocal or piano peaks. "
+                  "Use inspect_wind_phrase for rival pitches and trace_sung_bar after a score is rendered.")
+    functions = block_passages(e) if stable else {}
+    overview = []
+    for s in sections:
+        first = s["bars"][0]
+        lanes = e["score_material"]["keyboard"].get(str(first), {})
+        overview.append(
+            dict(
+                bars=s["bars"],
+                role=s["role"],
+                **({"source_character": e["score_material"]["balance"]["instrumental"].get(str(first)),
+                    "first_bar_balance": balance_brief(e, first)} if balanced else {}),
+                level=s["relative_level"],
+                drums=s["drums"],
+                recorded_drum_phases=drum_phases(e, s),
+                related=s.get("related_phrase"),
+                **({"conducting_gestures": {i:purpose for i,purpose in functions.items() if first<=i<=s["bars"][1]}}
+                   if stable else {}),
+                measured_layers={k: len(v) for k, v in lanes.items()},
+                meter=[bars[first - 1]["numerator"], bars[first - 1]["denominator"]],
+            )
+        )
+    if modern:
+        for section, entry in zip(sections, overview, strict=True):
+            key = section["bars"][0]
+            entry["typical_minimum_cells"] = typical_subdivision(e)
+            if str(key) in e["score_material"]["keyboard"]:
+                entry["keyboard_takes"] = {
+                    name: {
+                        lane: len(vals) for lane, vals in section_keyboard(e, key, {"keyboard": name}).items()
+                    }
+                    for name in TREATMENTS
+                }
+    plan = checkpoint_reading(client, store, cfg, e) if balanced else None
+    if plan is None:
+        plan = first_reading(client, store, cfg, e, tools, book, overview, style, scene_schema)
+    edits = set(plan["vocal_edits"])
     arr = cfg["arrangement"]
     draft = realize_score(e, plan, arr["title"], arr["max_phrase_seconds"])
     store.write("agent/phrase-score/first-reading.json", plan)
@@ -774,7 +841,7 @@ def direct(client, store, cfg, e):
             "the existing vocal decisions. Audible arrays are spectral attack strengths 0–9 for each sixteenth, "
             "measured in the original and an actual piano rehearsal render, aligned by musical position. The passage "
             "tool also has each individual printed singer's render measurements. Give a short checkable verdict. "
-            + GRAMMAR
+            + harmonic_grammar(e)
             + style
             + (
                 " Compare the two rendered takes. use_alternate takes an entire phrase by its first bar;"
@@ -809,7 +876,7 @@ def direct(client, store, cfg, e):
                     if modern
                     else {}
                 ),
-                cast=scenes[ix : ix + 2],
+                cast=plan["scenes"][ix : ix + 2],
                 original=[book.review(n) for n in range(first, last + 1)],
                 written=written_bars(draft, max(1, first - 1), min(len(bars), last + 1)),
                 harmonies=plan["bars"][first - 1 : last],
@@ -851,6 +918,7 @@ def direct(client, store, cfg, e):
         edits = chosen_edits(edits, answer, legal)
         reviews.append(dict(bars=[first, last], **answer))
     if plan.get("pedal_lines"):
+        from .registered_lines import apply_pedals
         apply_pedals(final["bars"], plan["pedal_lines"])
     if e["score_material"].get("registers"):
         final["isolated_figure_review"] += connected_figures(book, final)
@@ -992,6 +1060,11 @@ def direct(client, store, cfg, e):
                         choose_take(final, post_edit_plan, sections, key)
                     selected=[k for k in selected if k not in rejected]
                     approved=realize_score(e,final,arr["title"],arr["max_phrase_seconds"])
+            if balanced:
+                from .passage_writing import write_and_review
+                before_mix = render_reading(store, cfg, approved, "phrase-selected") if selected else current_mix
+                final, approved, receipt = write_and_review(client, store, cfg, e, final, approved, before_mix, tools)
+                answer["passage_writing"] = receipt
             residual = listening_risks(approved)
             wind_checks = []
             for section in sections:
@@ -1005,8 +1078,8 @@ def direct(client, store, cfg, e):
                           uncertain_wind=wind_checks,
                           unresolved=answer["unresolved"]+
                             [f"bar {f['bar']} {f['part']}: {f['code']}" for f in residual])
-        final_folder = "phrase-final" if selected else "phrase-review"
-        audible = render_reading(store, cfg, approved, final_folder) if selected else current_mix
+        final_folder = "phrase-final" if selected or balanced else "phrase-review"
+        audible = render_reading(store, cfg, approved, final_folder) if selected or balanced else current_mix
         final_rows = by_bar(approved)
 
         def receipt(folder, mix):

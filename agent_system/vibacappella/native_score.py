@@ -54,6 +54,27 @@ def check_performance(score, path):
                 native_duration_seconds=round(seconds(end), 4), native_programs={k: list(v) for k,v in programs.items()})
 
 
+def check_hairpins(score, native):
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+    from .ensemble_expression import directions
+
+    with ZipFile(native) as archive:
+        member = next(n for n in archive.namelist() if n.endswith(".mscx"))
+        staffs = ElementTree.fromstring(archive.read(member)).findall("./Score/Staff")
+    result = {}
+    for part, arcs in score["expression"].items():
+        expected = Counter(d["begin"] for _, d in directions(arcs) if "begin" in d)
+        staff = staffs[PARTS.index(part)]
+        kinds = {"0":"crescendo", "1":"diminuendo"}
+        items = staff.findall(".//Spanner[@type='HairPin']/HairPin")
+        printed = Counter(kinds.get(h.findtext("subtype"), h.findtext("subtype")) for h in items)
+        if expected != printed:
+            raise ValueError(f"The printed {part} hairpins differ from the rehearsal")
+        result[part] = dict(printed)
+    return result
+
+
 def render_native(score, root, rc):
     xml = root / "scores/Full_Score.musicxml"
     native = xml.with_suffix(".mscz")
@@ -67,5 +88,7 @@ def render_native(score, root, rc):
         if not dest.is_file() or dest.stat().st_size < 100:
             raise RuntimeError(f"MuseScore failed to produce {dest.name}")
     report = check_performance(score, performance)
+    if score.get("expression"):
+        report["written_hairpins"] = check_hairpins(score, native)
     write_json(root / "native-performance.json", report)
     return report

@@ -158,6 +158,21 @@ def verify_review(store, score, readback):
         or review["takes"]["final"]["score"] != review["final_score"]
     ):
         raise ValueError("Final rehearsal verification does not match the score")
+    passage_id = review.get("verification", {}).get("passage_writing")
+    if passage_id:
+        passage = store.read("agent/phrase-score/passage-writing.json")
+        if digest(passage) != passage_id or passage["result"] != digest(score):
+            raise ValueError("Passage commissions belong to a different score")
+        entries = [w["entry"] for w in passage["windows"]]
+        if len(passage["passes"]) != 2:
+            raise ValueError("The passages need both a written commission and a rendered review")
+        for i, stage in enumerate(passage["passes"]):
+            folder = ("phrase-selected" if review["verification"]["use_alternate"] else "phrase-review") if i == 0 else "phrase-passages"
+            path = store.path("work/" + folder)
+            if (sorted(d["entry"] for d in stage["decisions"]) != sorted(entries)
+                    or stage["heard_score"] != digest(read_json(path / "score.json"))
+                    or stage["measured_mix"] != sha256(path / "audio/Full_Mix.wav")):
+                raise ValueError("Passage readback does not match the recorded rehearsal")
     checked = set()
     for name, take in review["takes"].items():
         folder = store.path("work/" + take["folder"])

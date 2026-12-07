@@ -31,6 +31,8 @@ def sample_stem(score, part, bank, origin, length, sr):
         if count>0:
             out[start:start+count] += tone[first:first+count]
     out *= .32 if part=="VP" else .8 if part=="Whistle" else 12.
+    from .ensemble_expression import apply_gain
+    apply_gain(out, score, part, origin, sr)
     return out
 
 

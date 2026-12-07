@@ -60,7 +60,7 @@ def measure_bars(path, score, clock):
 
 def main(root_name, reading="phrase-readback"):
     store = Store(root_name)
-    if reading not in ("phrase-readback", "phrase-alternative", "phrase-review", "phrase-final"):
+    if reading not in ("phrase-readback", "phrase-alternative", "phrase-review", "phrase-final", "phrase-selected", "phrase-passages"):
         raise ValueError("Unknown rehearsal reading")
     dest = store.path("work/" + reading)
     score = read_json(dest / "score.json")
@@ -84,6 +84,7 @@ def main(root_name, reading="phrase-readback"):
             source_ids,
             sha256(__file__),
             sha256(Path(__file__).with_name("render.py")),
+            *([sha256(Path(__file__).with_name("ensemble_expression.py"))] if score.get("expression") else []),
             sha256(Path(__file__).with_name("samples.py")),
         ]
     )

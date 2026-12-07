@@ -309,6 +309,7 @@ def vocal_evidence(e, paths):
 
 def recording_material(e, paths, mix):
     from .rehearsal_clock import notation_alignment, notation_view
+    from .ensemble_balance import measure_balance
 
     alignment = notation_alignment(e, follow_exposed_beats=True)
     observed_count = len(e["notes"])
@@ -324,9 +325,21 @@ def recording_material(e, paths, mix):
     voice = vocal_evidence(aligned, paths)
     from .registered_lines import measure_registers
     registers = measure_registers(aligned, paths, mix)
+    balance = measure_balance(aligned, paths, mix, keyboard)
+    # A normalised spectral profile from a nearly silent stem is mostly leakage.
+    for frames, row in zip(bands, balance["bars"], strict=True):
+        for j, start in enumerate(row["at"]):
+            stop = row["at"][j+1] if j+1 < len(row["at"]) else len(frames)
+            for layer, channel in (("piano", 2), ("bass", 3)):
+                if layer in row["dbfs"]:
+                    difference = row["dbfs"][layer][j] - row["dbfs"]["accompaniment"][j]
+                    weight = min(1., 10 ** ((difference + 14) / 20))
+                    for frame in frames[start:stop]:
+                        frame[channel] = [round(v*weight) for v in frame[channel]]
     e["notes"].extend(aligned["notes"][observed_count:])
     return dict(
-        version=8,
+        version=9,
+        balance=balance,
         registers=registers,
         frames=bands,
         relatives=relatives(bands),

@@ -113,6 +113,11 @@ def musicxml(score, path, selected=PARTS):
     identification = elem(root, "identification")
     elem(identification, "creator", "Vibacappella agent · rehearsal draft", type="arranger")
     elem(elem(identification, "encoding"), "software", "vibacappella-agent 0.1")
+    if score.get("expression") and len(selected) >= 6:
+        # Leave space for lyrics and wedges across two choir systems on a printed page.
+        scaling = elem(elem(root, "defaults"), "scaling")
+        elem(scaling, "millimeters", 6.35)
+        elem(scaling, "tenths", 40)
     part_list = elem(root, "part-list")
     for p in selected:
         pid = "P"+str(PARTS.index(p)+1)
@@ -134,12 +139,14 @@ def musicxml(score, path, selected=PARTS):
                 elem(mi, "midi-unpitched", drum+1)
     marks = {m["bar"]:m for m in score.get("rehearsal_marks",[])}
     tempos = tempo_events(score)
+    from .ensemble_expression import directions, print_measure
     cues = rehearsal_cues(score)
     tempo_labels = {m["tick"]: m["bpm"] for m in score.get("printed_tempo_marks", [])}
     for part in selected:
         pid = "P"+str(PARTS.index(part)+1)
         part_node = elem(root, "part", id=pid)
         fifths = mode = meter = last_written = None
+        expression = directions(score.get("expression", {}).get(part, []))
         harmony_index = 0
         for bi, bar in enumerate(score["bars"]):
             measure = elem(part_node, "measure", number=bar.get("display_number", bi+1),
@@ -176,7 +183,7 @@ def musicxml(score, path, selected=PARTS):
                     elem(elem(d,"direction-type"),"rehearsal",mark["letter"])
                 if mark.get("text"):
                     elem(elem(d,"direction-type"),"words",mark["text"],font_weight="bold")
-            if mark and mark.get("dynamic") and any(n["pitch"] is not None for n in score["score"][part][bi]):
+            if not expression and mark and mark.get("dynamic") and any(n["pitch"] is not None for n in score["score"][part][bi]):
                 dynamics = elem(elem(elem(measure,"direction",placement="below"),"direction-type"),"dynamics")
                 elem(dynamics,mark["dynamic"])
             if part == selected[0]:
@@ -216,6 +223,8 @@ def musicxml(score, path, selected=PARTS):
                         d = elem(measure, "direction", placement="above")
                         elem(elem(d, "direction-type"), "words", h["candidates"][h["selected"]]["symbol"], font_weight="bold")
                         elem(d, "offset", h["start_tick"]-base)
+            if expression:
+                print_measure(elem, measure, expression, base, end, bi == len(score["bars"]) - 1)
             for ev in score["score"][part][bi]:
                 frags = fragments(ev)
                 while (harmony_index+1 < len(score["harmonies"]) and
@@ -298,6 +307,9 @@ def midi(score, path, selected=PARTS):
         channel, program = playback_assignment(p)
         data = [(0, -2, b"\xff\x03"+vlq(len(p))+p.encode()),
                 (0, -1, bytes([0xc0|channel, program]))]
+        from .ensemble_expression import control_points
+        for tick, value in control_points(score.get("expression", {}).get(p, [])):
+            data.append((tick, 1, bytes([0xb0 | channel, 11, value])))
         for ev in sound_events(score, p):
             data += [(ev["start"], 2, bytes([0x90|channel, ev["pitch"], ev["velocity"]])),
                      (ev["end"], 0, bytes([0x80|channel, ev["pitch"], 0]))]
@@ -495,7 +507,10 @@ def export_bundle(store, cfg):
                 write_json(root/"harmony-review.json", harmony_review)
             if "gesture_review" in review:
                 from .gesture_review import verify_review
-                write_json(root/"gesture-review.json", verify_review(store, score, review))
+                gestures = verify_review(store, score, review)
+                write_json(root/"gesture-review.json", gestures)
+                if gestures["verification"].get("passage_writing"):
+                    write_json(root/"passage-writing.json", store.read("agent/phrase-score/passage-writing.json"))
             write_json(root/"phrase-readback.json", review)
             write_json(root/"arrangement-spec.json", generation["section_plan"])
         if "auditions_digest" in generation:

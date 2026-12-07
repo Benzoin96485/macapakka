@@ -16,6 +16,7 @@ def block_passages(e):
     result = {}
     sections = e["performance_sections"]
     keyboard = e["score_material"]["keyboard"]
+    balance = e["score_material"].get("balance")
     sounding = [s for s in sections if s["role"] != "instrumental"]
     if not sounding:
         first_voice, last_voice = 0, len(e["bars"])
@@ -30,6 +31,12 @@ def block_passages(e):
         chordal = bool(lanes.get("inner") or lanes.get("foot")) and bool(
             lanes.get("top")
         )
+        if balance:
+            if balance["instrumental"].get(str(a), {}).get("reading") == "rolled harmony":
+                result.update((i, "rolled harmony") for i in range(a, z + 1))
+                if z == len(e["bars"]):
+                    result[z] = "final chord"
+            continue
         if chordal and not s.get("drums"):
             if j and s["role"] == "instrumental" and sections[j - 1]["role"] == "flute":
                 result[a] = "instrumental arrival"
@@ -104,12 +111,14 @@ def held_symbol(chords, frames, final=False):
     return chord_name(root, quality, bass)
 
 
-def score_reading(e, rows, scenes):
+def score_reading(e, rows, scenes, recorded_pedals=()):
     purposes = block_passages(e)
+    balance = e["score_material"].get("balance")
+    pedal_bars = {i for line in recorded_pedals for i in range(line["first"],line["last"]+1)}
     for section, scene in zip(e["performance_sections"], scenes, strict=True):
         a, z = section["bars"]
         if (
-            scene.get("keyboard") == "block"
+            not balance and scene.get("keyboard") == "block"
             and str(a) in e["score_material"]["keyboard"]
         ):
             for i in range(a, z + 1):
@@ -119,6 +128,10 @@ def score_reading(e, rows, scenes):
         e["bars"], rows, e["score_material"]["frames"], strict=True
     ):
         num = bar["number"]
+        if balance and num not in pedal_bars:
+            from .ensemble_balance import structural_chords, supported_figures
+            row = dict(row, chords=structural_chords(e, num, row["chords"]))
+            row["figures"] = supported_figures(e, num, row)
         if num in purposes:
             symbol = held_symbol(row["chords"], frames, purposes[num] == "final chord")
             output.append(dict(row, chords=[dict(at=0, symbol=symbol)], figures=[]))
@@ -303,7 +316,9 @@ def listening_risks(score):
                     )
                 )
         for num, events in by_bar.items():
-            if num in block and any(n["start"] > starts[num - 1] for n in events):
+            if num in block and any(n["start"] > starts[num - 1] and not (
+                    score["choral_blocks"].get(str(num)) == "rolled harmony"
+                    and n["role"] == "instrumental_line" and n["source_ids"]) for n in events):
                 issues.append(
                     dict(bar=num, part=part, code="extra attack in block chord")
                 )

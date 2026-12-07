@@ -415,6 +415,8 @@ def run_recording_arranger(client, store, cfg, e):
                "vocal_gestures", "gesture_review", "sonority", "choral_reduction", "phrase_texture", "metrical_reading") if phrase_reading else
               ("reduction", "conductor", "tool_dialogue", "lead_review", "lead_audio", "probe_worker") if reduction else
               ("composition", "phrase_score", "rehearsal_clock", "recording_tools", "probe_worker", "tool_dialogue") if isinstance(plan,dict) else ()),
+            *(("ensemble_balance", "ensemble_expression", "passage_writing") if phrase_reading
+              and e["score_material"].get("version", 1) >= 9 else ()),
             "agent",
             "arrange",
             "figures",

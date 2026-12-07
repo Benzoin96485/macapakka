@@ -314,7 +314,7 @@ def main():
         e["score_material"] = recording_material(e, paths, inp)
         e["composition_format"] = "recording-score/2"
     e["provenance"]["analysis_code"] = {name:sha256(Path(__file__).with_name(name+".py")) for name in (
-        "audio_worker","separation_views","performance_clock","recording_harmony","recording_sections","acoustic_attacks",
+        "audio_worker","separation_views","performance_clock","recording_harmony","recording_sections","acoustic_attacks","ensemble_balance",
         "foreground","melody_features","instrument_tags","wind_contour","game","ensemble_harmony","ensemble_phrases","source_pulse",
         *(("score_material", "registered_lines", "rehearsal_clock", "lead_audio", "lead_review", "probe_worker") if "score_material" in e else ()))}
     if not e["provenance"]["foreground"]["flute_regions"]:

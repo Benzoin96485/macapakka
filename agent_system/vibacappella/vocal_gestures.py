@@ -123,22 +123,53 @@ def keyboard_reading(layers, bars, treatment, *, independent_lines=False):
     return result
 
 
+def melody_over_roll(lanes, bar):
+    """Keep a distinct, sustained top tune over a rolled bed in the same measure."""
+    base = bar["start_tick"]
+    end = base + bar["duration_ticks"]
+    beat = 4 * TPQ // bar["denominator"]
+    if bar["denominator"] == 8 and bar["numerator"] >= 6 and bar["numerator"] % 3 == 0:
+        beat *= 3
+    notes = [n for n in lanes.get("top", ()) if base <= n["start_tick"] < end
+             and n["end_tick"] - n["start_tick"] >= beat * 3 // 4 and len(n["source_ids"]) >= 2]
+    kept = set()
+    for i, (a, b) in enumerate(pairwise(notes)):
+        gap = b["start_tick"] - a["start_tick"]
+        if (0 < abs(b["pitch"] - a["pitch"]) <= 5 and beat * 3 // 4 <= gap <= 2 * beat
+                and a["end_tick"] + beat // 2 >= b["start_tick"]):
+            kept.update((i, i+1))
+    return [dict(notes[i], end_tick=min(end, notes[i]["end_tick"])) for i in sorted(kept)]
+
+
 def section_keyboard(e, key, scene):
     raw = e["score_material"]["keyboard"].get(str(key))
     if not raw or e["score_material"].get("version", 1) < 4:
         return raw
     first, last = next(s["bars"] for s in e["performance_sections"] if s["bars"][0] == int(key))
-    result = keyboard_reading(raw, e["bars"][first - 1 : last], scene.get("keyboard", "outline"),
+    treatment = scene.get("keyboard", "outline")
+    balance = e["score_material"].get("balance")
+    if balance:
+        identity = balance["instrumental"].get(str(key), {}).get("reading")
+        if identity == "atmospheric texture":
+            return {lane: [] for lane in raw}
+        if identity != "rolled harmony" and treatment == "block":
+            treatment = "outline"
+    result = keyboard_reading(raw, e["bars"][first - 1 : last], treatment,
                               independent_lines=e["score_material"]["version"] >= 5)
     if e["score_material"]["version"] >= 7:
         from .choral_reduction import block_passages
         blocks = block_passages(e)
         spans = [(bar["start_tick"], bar["start_tick"]+bar["duration_ticks"]) for bar in e["bars"][first-1:last]
-                 if bar["number"] in blocks or scene.get("keyboard") == "block"]
+                 if bar["number"] in blocks or (not balance and treatment == "block")]
         for lane in result:
             result[lane] = [dict(n,end_tick=min([n["end_tick"]]+[a for a,_ in spans if a>n["start_tick"]]))
                             for n in result[lane] if not any(a<=n["start_tick"]<b for a,b in spans)]
         reduce_isolated_flourishes(result, e["bars"][first-1:last])
+        if balance and identity == "rolled harmony":
+            for bar in e["bars"][first-1:last]:
+                if blocks.get(bar["number"]) == "rolled harmony":
+                    result["top"].extend(melody_over_roll(raw, bar))
+            result["top"].sort(key=lambda n: n["start_tick"])
     return result
 
 

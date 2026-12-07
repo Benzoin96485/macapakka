@@ -95,7 +95,7 @@ def chord_positions(pcs, bass, required):
     return sorted(ranked, key=lambda pair: pair[1])[:16]
 
 
-def voice_chord(c, parts, previous, fixed, solo, moving_part=None, targets=None, common_voice=None):
+def voice_chord(c, parts, previous, fixed, solo, moving_part=None, targets=None, common_voice=None, balance=False):
     """Choose actual pitches jointly, including the moving note of a suspension and a comfortable root."""
     choices = []
     for part in CHOIR:
@@ -115,6 +115,13 @@ def voice_chord(c, parts, previous, fixed, solo, moving_part=None, targets=None,
         crossing = sum(max(0, low - high + 1) for (_, high), (_, low) in pairwise(combined))
         pcs = {p % 12 for _, p in combined}
         loss = 55 * crossing + 21 * len(required - pcs) + 1.4 * len(set(c["pcs"]) - pcs)
+        if balance:
+            for (i, high), (j, low) in pairwise(combined):
+                if j < 3:
+                    loss += max(0, 3 - (high-low)) * 3.5
+            for i,p in available:
+                if i < 3:
+                    loss += sum(v*(13 if p==q else 12 if abs(p-q) in (1,11,13) else 0) for q,v in solo.items())
         for i, p in available:
             d = abs(p - previous[i])
             loss += 0.65 * d + 0.9 * max(0, d - 4) + 0.28 * abs(p - HOME[i])
@@ -222,7 +229,7 @@ def realize_score(e, plan, title, max_seconds):
     blocks = {}
     if stable:
         from .choral_reduction import score_reading
-        rows, blocks = score_reading(e, rows, plan["scenes"])
+        rows, blocks = score_reading(e, rows, plan["scenes"], plan.get("pedal_lines", ()))
     harmonies = chart(e, rows)
     harmonic_targets = []
     if metrical:
@@ -301,6 +308,8 @@ def realize_score(e, plan, title, max_seconds):
             scene, bars=[first, last], mode="rubato" if first in rubato else "anchored", pace="measured"
         )
         keyboard = section_keyboard(e, first, scene)
+        if e["score_material"].get("balance") and keyboard and not any(keyboard.values()):
+            keyboard = None
         if gestures and not keyboard:
             underlay = []
             for k in plan["vocal_edits"]:
@@ -376,7 +385,11 @@ def realize_score(e, plan, title, max_seconds):
             blocked = num in blocks
             if blocked:
                 for p in CHOIR:
-                    cells[p][base:stop] = [None]*(stop-base)
+                    if blocks[num] == "rolled harmony" and p == scene["top"]:
+                        cells[p][base:stop] = [v if v and v["role"] == "instrumental_line" else None
+                                               for v in cells[p][base:stop]]
+                    else:
+                        cells[p][base:stop] = [None]*(stop-base)
             phrases = rows[num - 1].get("figures", [])
             for figure in phrases:
                 part = figure["part"]
@@ -484,7 +497,8 @@ def realize_score(e, plan, title, max_seconds):
                     common_voice = next((i for i in (1, 2, 0) if CHOIR[i] in active
                                          and cells[CHOIR[i]][a-1] and previous[i] % 12 in shared), None)
                 pitches = voice_chord(c, active, previous, fixed, solo, mover,
-                                      harmonic_targets[hi] if metrical else None, common_voice)
+                                      harmonic_targets[hi] if metrical else None, common_voice,
+                                      bool(e["score_material"].get("balance")))
                 for i, part in enumerate(CHOIR):
                     p = pitches[i]
                     if i in fixed:
@@ -533,6 +547,13 @@ def realize_score(e, plan, title, max_seconds):
             picked.update(
                 k for values in keyboard.values() for n in values for k in n["source_ids"] if k in lookup
             )
+    for rest in plan.get("conducted_rests", []):
+        bar = e["bars"][rest["bar"]-1]
+        a = bar["start_tick"] // GRID + rest["at"]
+        row = cells[rest["part"]]
+        for i in range(a, a + rest["length"]):
+            if row[i] and row[i]["role"] in ("editorial", "harmonic_support", "vp_editorial"):
+                row[i] = None
     if stable:
         from .choral_reduction import protect_register
         protect_register(cells, harmonies)
@@ -545,6 +566,8 @@ def realize_score(e, plan, title, max_seconds):
     if metrical:
         from .metrical_reading import notate_foreground
         notate_foreground(score, e)
+    if plan.get("expression"):
+        score["expression"] = plan["expression"]
     score["keyboard_sources"] = sorted(picked)
     return score
 
