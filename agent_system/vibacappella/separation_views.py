@@ -1,0 +1,110 @@
+"""Produce a second, time-aligned vocal/accompaniment view from a trained BS-RoFormer."""
+
+import argparse
+import sys
+import tempfile
+from math import gcd
+from pathlib import Path
+
+from .storage import sha256, write_json
+
+
+def separate(source, output, implementation, config_file, checkpoint, device):
+    import numpy as np
+    import soundfile as sf
+    import torch
+    import yaml
+    from scipy.signal import resample_poly
+
+    if output.exists():
+        raise FileExistsError(f"Choose a new separation directory: {output}")
+    model_source = implementation / "models/bs_roformer/bs_roformer.py"
+    if not model_source.is_file():
+        raise ValueError("Supply the Music-Source-Separation-Training implementation directory")
+
+    # The upstream configuration contains numeric !!python/tuple sequences.
+    class ModelConfig(yaml.SafeLoader):
+        pass
+
+    ModelConfig.add_constructor(
+        "tag:yaml.org,2002:python/tuple", lambda loader, node: tuple(loader.construct_sequence(node))
+    )
+    cfg = yaml.load(config_file.read_text(), Loader=ModelConfig)
+    if cfg["training"]["target_instrument"] != "vocals" or cfg["model"]["num_stems"] != 1:
+        raise ValueError("This adapter expects a single vocal-target BS-RoFormer checkpoint")
+    sys.path.insert(0, str(implementation.resolve()))
+    from models.bs_roformer.bs_roformer import BSRoformer
+
+    model = BSRoformer(**cfg["model"])
+    weights = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    model.load_state_dict(weights.get("state_dict", weights), strict=True)
+    del weights
+    model.to(device).eval()
+    with sf.SoundFile(source) as stream:
+        sr = stream.samplerate
+        mix = stream.read(stream.frames, dtype="float32", always_2d=True)
+    target_sr = cfg["audio"]["sample_rate"]
+    if sr != target_sr:
+        f = gcd(sr, target_sr)
+        mix = resample_poly(mix, target_sr // f, sr // f, axis=0).astype(np.float32)
+    if mix.shape[1] == 1:
+        mix = np.repeat(mix, 2, axis=1)
+    if mix.shape[1] != 2 or not len(mix):
+        raise ValueError("Expected a mono or stereo recording")
+    size = cfg["audio"]["chunk_size"]
+    hop = size // cfg["inference"]["num_overlap"]
+    if not 0 < hop < size:
+        raise ValueError("Expected overlapping inference windows")
+    weights = np.maximum(np.hanning(size), 0.001).astype(np.float32)
+    vocal = np.zeros_like(mix)
+    denominator = np.zeros(len(mix), np.float32)
+    with torch.inference_mode():
+        for i, start in enumerate(range(hop - size, len(mix), hop)):
+            a, b = max(0, start), min(len(mix), start + size)
+            chunk = np.zeros((size, 2), np.float32)
+            window = slice(a - start, b - start)
+            chunk[window] = mix[a:b]
+            estimate = model(torch.from_numpy(chunk.T.copy())[None].to(device))[0]
+            if estimate.ndim == 3 and estimate.shape[0] == 1:
+                estimate = estimate[0]
+            if tuple(estimate.shape) != (2, size):
+                raise ValueError(f"Unexpected vocal target shape {estimate.shape}")
+            pred = estimate.cpu().numpy().T
+            vocal[a:b] += pred[window] * weights[window, None]
+            denominator[a:b] += weights[window]
+            if i % 10 == 0:
+                print(f"Separated through {b / target_sr:.1f}s", flush=True)
+    vocal /= denominator[:, None]
+    if not np.isfinite(vocal).all():
+        raise ValueError("Non-finite separation output")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        dest = Path(temp) / "views"
+        dest.mkdir()
+        for name, pcm in [("vocals", vocal), ("accompaniment", mix - vocal)]:
+            sf.write(dest / (name + ".wav"), pcm, target_sr, subtype="FLOAT")
+        write_json(
+            dest / "views.json",
+            {
+                "method": "BS-RoFormer",
+                "target": "vocals",
+                "source_sha256": sha256(source),
+                "checkpoint_sha256": sha256(checkpoint),
+                "config_sha256": sha256(config_file),
+                "implementation_sha256": sha256(model_source),
+                "sample_rate": target_sr,
+                "frames": len(mix),
+                "origin_seconds": 0,
+                "files": {p.stem: sha256(p) for p in dest.glob("*.wav")},
+            },
+        )
+        dest.rename(output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("source", "output", "implementation", "config", "checkpoint"):
+        parser.add_argument(arg, type=Path)
+    parser.add_argument("--device", default="cpu", choices=("cpu", "mps", "cuda"))
+    args = parser.parse_args()
+    separate(args.source, args.output, args.implementation, args.config, args.checkpoint, args.device)

@@ -1,0 +1,179 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,microtype}
+\usepackage[margin=23mm,headheight=15pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,array}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{enumitem,fancyhdr,titlesec,listings}
+\usepackage[colorlinks=true,linkcolor=MidnightBlue,urlcolor=MidnightBlue]{hyperref}
+\definecolor{ink}{HTML}{18354A}
+\definecolor{accent}{HTML}{177E89}
+\definecolor{pale}{HTML}{F0F5F7}
+\hypersetup{pdftitle={Teaching a Language Model to Arrange for Voices},pdfauthor={Weiliang Luo}}
+\titleformat{\section}{\Large\bfseries\color{ink}}{}{0pt}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{ink}}{}{0pt}{}
+\titlespacing*{\section}{0pt}{9pt}{9pt}
+\titlespacing*{\subsection}{0pt}{9pt}{4pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\setlist[itemize]{leftmargin=1.3em,itemsep=3pt,topsep=3pt}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{ink}MACAPAKKA / PROJECT NOTES}
+\fancyhead[R]{\small Weiliang Luo}
+\fancyfoot[L]{\footnotesize November 13, 2026}
+\fancyfoot[R]{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\arraystretch}{1.15}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\lstset{basicstyle=\ttfamily\footnotesize,backgroundcolor=\color{pale},breaklines=true,columns=fullflexible,keepspaces=true,aboveskip=5pt,belowskip=5pt}
+\input{media_links.tex}
+\begin{document}
+% {\small\bfseries\color{accent}A CAPPELLA \quad / \quad LANGUAGE MODELS \quad / \quad WORK IN PROGRESS}
+% \vspace{7pt}
+
+{\LARGE\bfseries\color{ink}Teaching a Language Model to Arrange for Voices}
+
+\vspace{4pt}
+\textbf{Weiliang Luo}\hfill November 13, 2026
+
+\section*{Why I started}
+I am an amateur a cappella singer, arranger, and AI-for-music researcher. I share my arrangements on \href{https://musescore.com/user/40511584}{MuseScore}, and my earlier paper, \href{https://arxiv.org/abs/2410.18151}{Music102}, explores how musical symmetry can serve as an inductive bias in deep learning. It incorporates transposition and reflection into a $D_{12}$-equivariant transformer for chord-progression accompaniment.
+
+After Claude Opus 5.5 was released, I came across videos presenting soundtracks and even classical pieces created with it. I was struck by the possibility behind these examples: a language model without native audio input could use external tools to analyze music, then draw on its knowledge and apparent aesthetic judgment to create something musical. As a human musician, I found this way of working both unfamiliar and fascinating.
+
+That led to a practical question: could I build an a cappella arranging system around a general-purpose language model, without relying on a dedicated music-generation model? The input would be a song's original recording; the output would be a full staff score that people could rehearse and sing. Specialized analysis models would still be useful for separation and transcription. The creative decisions, however, would be made through the language model and its tools.
+
+\section*{The first experiments}
+I started with \emph{Everytime You Kissed Me}, a song I was already arranging. I ran multiple rounds with GPT 6 Astra (xhigh) in Codex and Opus 5.5 (xhigh) in Claude Code, listened to every generation, and gave detailed feedback. Early versions changed harmonic colors, turned piano material into whistle, reduced accompaniment to stiff chords or arpeggios, omitted background vocals, and barely designed the vocal percussion (VP).
+
+Drawing on both branches' workflows and mistakes, I asked the agents to build \href{https://github.com/Benzoin96485/macapakka}{Macapakka, the current arranging system}. A later Sonnet 5.5 run tested this pipeline. These were exploratory sessions, not a controlled model comparison.
+
+\begin{tabularx}{\linewidth}{@{}p{3.5cm}Y@{}}
+\toprule
+\textbf{Listen} & \textbf{What it represents}\\\midrule
+\originalaudio & Original song; the unconverted source is also available as \originalflac.\\
+\gptaudio & A later song-specific revision from the GPT development branch.\\
+\claudeaudio & A second-version demo from the Claude development branch.\\
+\sonnetbefore & First complete arranging pass through the reusable system.\\
+\sonnetafter & The same arrangement after breath adjustments and a fresh-context review.\\\bottomrule
+\end{tabularx}
+
+\newpage
+\section*{How the system works}
+The target ensemble is Lead, Soprano, Alto, Tenor, Bass, VP, and whistle, with one performer per part. The LLM acts as an arranger, a note editor, and a reviewer. It reads symbolic evidence, chooses musical actions, and uses tools to change the score. It does not directly hear the recording in the current API workflow.
+
+\begin{center}
+\begin{tikzpicture}[node distance=4mm,box/.style={draw=ink!35,fill=pale,rounded corners=2pt,text width=12.6cm,align=center,inner sep=6pt,font=\small},arr/.style={-{Latex[length=2mm]},color=accent}]
+\node[box] (a) {\textbf{Original recording $\rightarrow$ local analysis}\\Separated stems, candidate notes, timing, harmony, and drum onsets};
+\node[box,below=of a] (b) {\textbf{Musical evidence}\\Pitch and time information, source labels, and confidence estimates};
+\node[box,below=of b] (c) {\textbf{LLM $\leftrightarrow$ arranging tools}\\Inspect evidence, choose a texture, generate a draft, edit individual notes};
+\node[box,below=of c] (d) {\textbf{Review and checks}\\A fresh conversation reviews the complete first pass and makes corrections};
+\node[box,below=of d] (e) {\textbf{One event score $\rightarrow$ score and audio}\\MusicXML, MIDI, PDF, individual parts, and rehearsal mixes};
+\draw[arr] (a)--(b);\draw[arr] (b)--(c);\draw[arr] (c)--(d);\draw[arr] (d)--(e);
+\end{tikzpicture}
+\end{center}
+
+\subsection*{The recording becomes evidence}
+Local tools perform source separation, transcription, beat and timing analysis, harmony estimation, and drum-onset detection. The pipeline uses \href{https://arxiv.org/abs/2211.08553}{Demucs} and \href{https://arxiv.org/abs/2203.09893}{Basic Pitch}, with support for alternative lead transcription and corrected evidence. Notes retain their source and confidence information. These are candidates rather than an authoritative score: a detected overtone can look like a backing voice, and a separated \texttt{other} track does not establish flute identity.
+
+\subsection*{The LLM controls both the draft and individual notes}
+The model works in windows of up to eight bars. Through \texttt{inspect\_bars}, it reads the evidence, the existing score, and the previous bar. It can choose a harmony candidate, interpret vocal candidates, and call \texttt{arrange\_bars} with a texture, backing-vocal setting, VP style, and density. The local algorithm then distributes source material among the seven parts.
+
+For finer control, \texttt{replace\_events} lets the model rewrite a single part in a bar. One actual edit asks Soprano to hold an E-flat5 for three beats, singing ``oo'' as harmonic support:
+\begin{lstlisting}
+{"pitch": 75, "offset": 0, "duration": 1440,
+ "role": "harmonic_support", "source_ids": [], "syllable": "oo"}
+\end{lstlisting}
+The response is a tool call with structured arguments. The program executes it and stores actual note events; ordinary prose does not become music automatically. Timing uses 480 ticks per quarter note. Source-derived notes keep their source IDs, while new harmonic support is labeled as an arranging decision.
+
+\subsection*{The score is shared by notation and playback}
+The same model reviews the first pass in fresh conversations. Checks cover timing, range, ties, attribution, and harmonic colors. One event score drives notation and local audio rendering. The linked tracks use instrumental sounds, not sung voices: they let us inspect pitches, but cannot establish vocal feasibility.
+
+\newpage
+\section*{Why the current arrangement became too dense}
+The \sonnetafter\ still contains many rapid, fragmented sequences that are unsuitable for the intended vocal texture. Looking at the score and code clarified that this did not originate solely in the model's free composition. The draft generator already encouraged an overly literal transfer of instrumental events.
+
+\subsection*{Too many piano attacks became vocal obligations}
+The algorithm walks through piano and guitar detections and tries to place them into available S/A/T slots. It considers range, motion, and crossings, but does not first decide which complete motive matters or which decorative notes can be omitted. A coherent instrumental phrase can consequently become several singers' disconnected fragments.
+
+It also caps piano-derived notes at half a beat in \texttt{flow} mode and one beat in \texttt{sustain} mode; shorter source notes remain short. Despite its name, \texttt{sustain} therefore does not construct sustained vocal phrases. Changing the density setting does not solve this: that parameter mainly filters VP onsets.
+
+\subsection*{Filling the gaps creates more fragments}
+After source notes are placed, harmonic support fills empty cells. The result can alternate between a short piano fragment and a short support note, even at the same pitch. Because merging compares complete event objects, different source IDs or musical roles can prevent adjacent equal pitches from being joined. Playback joins explicit ties only. An administrative distinction between two events can therefore become an unintended repeated attack.
+
+In final Tenor measure 94, for example, there are ten untied sounding events in a three-beat bar: nine G3s and one D3. A singer is being asked to articulate a line that largely repeats one pitch without an evident phrase-level purpose.
+
+\subsection*{Review made it sparser, but did not rethink the texture}
+The saved run shows that review did remove many events:
+
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{\textbf{Sounding events}} & \textbf{Final events}\\
+\cmidrule(lr){2-3}
+\textbf{Part} & \textbf{First pass} & \textbf{After review} & \textbf{under 200 ms}\\\midrule
+Soprano & 957 & 636 & 145\\
+Alto & 952 & 643 & 156\\
+Tenor & 917 & 690 & 196\\
+Bass & 723 & 672 & 256\\\bottomrule
+\end{tabular}
+\end{center}
+{\small Explicit ties are merged for these counts, and durations follow the recording's timing map. The 200-ms cutoff describes fragmentation; it is not a universal boundary between singable and unsingable notes.}
+
+The missing feedback is musical workload. The validator does not check consecutive short-note runs, local attack density, repeated same-pitch attacks, or several accompaniment parts moving rapidly together. It reports 55 long-phrase warnings in the final score, but has no dedicated dense-texture check. Meanwhile, the instructions emphasize preserving source movement. The system is rewarded more clearly for retaining evidence than for transforming it into vocal music.
+
+\newpage
+\section*{What my own arrangement makes clearer}
+Comparing the generated drafts with my human arrangement changed the question I was asking. Recovering notes and preserving harmony are necessary, but they are only part of arranging. The more important question is what each singer is doing over a complete phrase. The examples here refer to measures in my human score, whose numbering should not be directly matched to the agent score. Lyrics and backing syllables are set aside.
+
+\subsection*{Give the theme to someone who can sing the whole thought}
+In measures 1--6, Soprano carries the introduction while the other voices support it with long notes. In measure 1, Soprano sings E-flat--D--C--E-flat, over sustained C, G, and C in Alto, Tenor, and Bass. The phrase has a clear owner. Preserving every piano onset while passing its pieces between whichever singers happen to be free does not preserve this musical effect.
+
+Across measures 1--4, Alto descends C--B-flat--A-flat--G, while Tenor keeps common tones and Bass establishes the harmonic movement. The result depends on connected lines, not just a complete collection of chord tones.
+
+\subsection*{Leave room for the lead, and let accompaniment finish}
+In measures 11--16, Tenor and Bass repeatedly sing a half note followed by a quarter rest. Alto also leaves space. Soprano can add an answering gesture, such as the motion in measure 14. These are entrances, releases, and responses designed around the main phrase. A tiny breath inserted after otherwise continuous filling is a different musical gesture.
+
+\begin{tabularx}{\linewidth}{@{}p{2.0cm}Y Y@{}}
+\toprule
+\textbf{Measures} & \textbf{What the human score does} & \textbf{What I want the system to learn}\\\midrule
+1--6 & Soprano foreground; slower support underneath & Assign a complete motive before distributing notes.\\
+45--52 & Whistle above; Tenor takes a moving line & Allow motion to change owner between sections.\\
+99--106 & Lead rests; S/A become a paired melodic foreground & Let accompaniment become the main subject.\\
+137--138 & S/A/B withdraw; Tenor keeps a closing gesture & Shape endings by removing voices as well as adding them.\\\bottomrule
+\end{tabularx}
+
+\subsection*{Place harmonic color and groove in time}
+A color tone changes the music through its voice, register, duration, accent, and resolution. Checking whether it appears somewhere in a harmonic span cannot tell us whether it establishes the intended sound. The same applies to groove: Bass can move from long notes with releases to repeated beats or dotted-quarter patterns. VP should respond to that rhythmic design rather than supply all the movement by itself.
+
+My score is a reference for these choices, not a template to copy literally. Its VP staff is entirely rests, so it offers no VP patterns to borrow. It also includes Soprano double stops, such as D5/G5 in measures 8--9, which would need redistribution for one singer per part. The useful lesson is its organization of musical roles, rather than every individual note.
+
+\newpage
+\section*{What I would change next}
+The next version should begin with musical decisions at a larger scale. Asking the model to make hundreds more local corrections is unlikely to fix a draft whose underlying texture is wrong.
+
+\subsection*{First, extract musical ideas rather than a bag of notes}
+Between transcription and orchestration, I would add a stage that identifies complete motives, melodic lines, harmonic spans, and rhythmic functions. It should distinguish essential material from decoration and likely transcription artifacts. The model could then decide to preserve, simplify, omit, or transform a passage, with a musical reason.
+
+Source tracking should support that transformation. Several detected notes may become one sustained vocal note; a decorative run may be represented by its contour or a few important points. Their origins can remain documented without requiring a new attack for every source event. Fast figures should still be possible when they are central to the song.
+
+\subsection*{Plan the phrase and the cast before writing the notes}
+A section plan should say who owns the foreground, who supports it, who answers, who provides rhythmic motion, and who rests. It should also describe entrances, releases, harmonic priorities, and how the next section changes. The local eight-bar windows would inherit that plan rather than repeatedly making isolated decisions.
+
+For some passages, one moving accompaniment line with slower support elsewhere would be a useful starting point. Other passages may need paired melodies or coordinated rhythmic figures. These should be deliberate choices. Bass and the choir should establish their rhythmic relationship before VP adds complementary accents and fills.
+
+\subsection*{Make vocal workload visible to the model}
+The tools should report attack rates in real time, consecutive short-note runs, quick leaps, repeated same-pitch attacks, tessitura, usable breathing gaps, and how many voices are busy at once. A warning should point to a phrase and explain what makes it difficult, so the model can simplify it or justify an intentional exception.
+
+These checks need context. A repeated pitch may have an important rhythmic purpose, and a fast passage can be perfectly singable. Automatically tying every equal pitch or imposing a single minimum note length would create a different kind of mechanical arrangement. Tempo, role, articulation, and the target singers' abilities should guide the decisions.
+
+\subsection*{Try a short passage before rebuilding the whole song}
+I would first repair the duration caps, metadata-driven fragmentation, and harmonic gap-filling, then test phrase planning on an aligned 8--16-bar passage containing a recognizable theme and dense accompaniment. The useful comparison is the current version against a new realization of the same material, judged from the full score, isolated parts, and actual singing.
+
+I would listen for a clear foreground, connected phrases, preserved harmonic character, space around the lead, and a Bass/VP relationship that supports the groove. I would also ask other singers and arrangers to try the parts. Fewer notes would not be the goal by itself: the goal is that each singer has a meaningful line and the song still sounds like itself. Once this works locally, the same approach can be tested across the full song and then on other songs. The implementation is available on \href{https://github.com/Benzoin96485/macapakka}{GitHub}.
+
+\end{document}

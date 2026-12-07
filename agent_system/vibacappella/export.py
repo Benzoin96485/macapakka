@@ -1,5 +1,6 @@
 """Deterministic MusicXML/MIDI from the same canonical score, plus export audits."""
 from pathlib import Path
+import re
 import struct
 import xml.etree.ElementTree as ET
 
@@ -11,6 +12,34 @@ TYPES = {1920: ("whole", 0), 1440: ("half", 1), 960: ("half", 0),
          240: ("eighth", 0), 120: ("16th", 0)}
 SPELLINGS = (("C", 0), ("D", -1), ("D", 0), ("E", -1), ("E", 0), ("F", 0),
              ("G", -1), ("G", 0), ("A", -1), ("A", 0), ("B", -1), ("B", 0))
+NATURAL_PCS = dict(C=0,D=2,E=4,F=5,G=7,A=9,B=11)
+
+
+def written_pitch(midi_pitch, fifths, chord, mode=None):
+    pc = midi_pitch % 12
+    step, alter = SPELLINGS[pc]
+    if fifths is not None:
+        root = re.match(r"^([A-G])([#b]?)", chord["symbol"]) if chord else None
+        desired = None
+        if root and pc in chord["pcs"]:
+            letter, sign = root.groups()
+            distance = (pc-NATURAL_PCS[letter]-sign.count("#")+sign.count("b"))%12
+            degree = {0:0, 2:1, 3:2, 4:2, 5:3, 6:4, 7:4, 8:4 if "aug" in chord["symbol"] else 5,
+                      9:5, 10:6, 11:6}.get(distance)
+            if degree is not None:
+                desired = "CDEFGAB"[("CDEFGAB".index(letter)+degree)%7]
+        signature = ("FCGDAEB" if fifths>0 else "BEADGCF")[:abs(fifths)]
+        if desired is None and mode == "minor" and pc == (8+7*fifths)%12:
+            # The sharpened seventh of G minor is F-sharp, including over a D suspension.
+            tonic_letter = (5+4*fifths)%7
+            desired = "CDEFGAB"[(tonic_letter-1)%7]
+        choices = [(s,n) for s,nat in NATURAL_PCS.items() for n in (-1,0,1) if (nat+n)%12 == pc]
+        def rank(value):
+            s,n = value
+            key_alter = (1 if fifths>0 else -1) if s in signature else 0
+            return (desired is not None and s != desired, abs(n-key_alter), abs(n), n>0 if fifths<=0 else n<0)
+        step,alter = min(choices,key=rank)
+    return step, alter, (midi_pitch-NATURAL_PCS[step]-alter)//12-1
 
 
 def fragments(ev):
@@ -35,9 +64,24 @@ def elem(parent, tag, text=None, **attrs):
 
 
 def tempo_events(score):
-    anchors = score["timing"]["anchors"]
+    from .music import playback_timing
+    anchors = playback_timing(score)["anchors"]
     return [(a["tick"], max(1, min(0xffffff, round((b["seconds"]-a["seconds"])*1e6*TPQ/(b["tick"]-a["tick"])))))
             for a, b in zip(anchors, anchors[1:])]
+
+
+def rehearsal_cues(score):
+    cues = list(score.get("performance_directions", []))
+    if not score.get("composition_format"):
+        return cues
+    labels = {"gather":"Poco accel.", "arch":"Poco mosso, poi rit.", "linger":"Poco rit.", "steady":"A tempo"}
+    last_free = False
+    for first, scene in sorted(score["section_directions"].items(),key=lambda pair:int(pair[0])):
+        free = scene["mode"] == "free"
+        if free or last_free:
+            cues.append({"tick":score["bars"][int(first)-1]["start_tick"], "text":labels[scene["pace"]]})
+        last_free = free
+    return cues
 
 
 def musicxml(score, path, selected=PARTS):
@@ -52,28 +96,49 @@ def musicxml(score, path, selected=PARTS):
         sp = elem(part_list, "score-part", id=pid)
         elem(sp, "part-name", p)
         elem(sp, "part-abbreviation", p[:2]+".")
+        channel, program = playback_assignment(p)
         presets = sorted(set(DRUMS.values())) if p == "VP" else [None]
         for drum in presets:
             iid = pid+"I"+str(drum or 1)
             si = elem(sp, "score-instrument", id=iid)
             elem(si, "instrument-name", "Vocal percussion" if drum else "Flute" if p == "Whistle" else "Grand Piano")
+            if p not in ("VP", "Whistle"):
+                elem(si, "instrument-sound", "keyboard.piano.grand")
             mi = elem(sp, "midi-instrument", id=iid)
-            elem(mi, "midi-channel", 10 if p == "VP" else PARTS.index(p)+1)
-            elem(mi, "midi-program", 74 if p == "Whistle" else 1)
+            elem(mi, "midi-channel", channel + 1)
+            elem(mi, "midi-program", program + 1)
             if drum:
                 elem(mi, "midi-unpitched", drum+1)
+    marks = {m["bar"]:m for m in score.get("rehearsal_marks",[])}
+    tempos = tempo_events(score)
+    cues = rehearsal_cues(score)
+    tempo_labels = {m["tick"]: m["bpm"] for m in score.get("printed_tempo_marks", [])}
     for part in selected:
         pid = "P"+str(PARTS.index(part)+1)
         part_node = elem(root, "part", id=pid)
+        fifths = mode = meter = last_written = None
+        harmony_index = 0
         for bi, bar in enumerate(score["bars"]):
-            measure = elem(part_node, "measure", number=bi+1,
+            measure = elem(part_node, "measure", number=bar.get("display_number", bi+1),
                            implicit="yes" if bar["duration_ticks"] != bar["numerator"]*TPQ*4/bar["denominator"] else "no")
-            attrs = elem(measure, "attributes")
-            if bi == 0:
-                elem(attrs, "divisions", TPQ)
-            tm = elem(attrs, "time")
-            elem(tm, "beats", bar["numerator"])
-            elem(tm, "beat-type", bar["denominator"])
+            mark = marks.get(bi+1)
+            key_change = mark and "fifths" in mark and (mark["fifths"],mark.get("mode","major")) != (fifths,mode)
+            time = bar["numerator"],bar["denominator"]
+            if bi == 0 or key_change or time != meter:
+                attrs = elem(measure, "attributes")
+                if bi == 0:
+                    elem(attrs, "divisions", TPQ)
+                if key_change:
+                    fifths,mode = mark["fifths"],mark.get("mode","major")
+                    if part != "VP":
+                        key = elem(attrs,"key")
+                        elem(key,"fifths",fifths)
+                        elem(key,"mode",mode)
+                if time != meter:
+                    tm = elem(attrs, "time")
+                    elem(tm, "beats", bar["numerator"])
+                    elem(tm, "beat-type", bar["denominator"])
+                    meter = time
             if bi == 0:
                 clef = elem(attrs, "clef")
                 elem(clef, "sign", "percussion" if part == "VP" else "F" if part == "Bass" else "G")
@@ -82,14 +147,34 @@ def musicxml(score, path, selected=PARTS):
                 if part == "Tenor":
                     elem(clef, "clef-octave-change", -1)
             base, end = bar["start_tick"], bar["start_tick"]+bar["duration_ticks"]
+            if mark and part == selected[0] and (mark.get("letter") or mark.get("text")):
+                d = elem(measure,"direction",placement="above")
+                if mark.get("letter"):
+                    elem(elem(d,"direction-type"),"rehearsal",mark["letter"])
+                if mark.get("text"):
+                    elem(elem(d,"direction-type"),"words",mark["text"],font_weight="bold")
+            if mark and mark.get("dynamic") and any(n["pitch"] is not None for n in score["score"][part][bi]):
+                dynamics = elem(elem(elem(measure,"direction",placement="below"),"direction-type"),"dynamics")
+                elem(dynamics,mark["dynamic"])
             if part == selected[0]:
-                for tick, us in tempo_events(score):
+                for cue in cues:
+                    if base <= cue["tick"] < end:
+                        d = elem(measure, "direction", placement="above")
+                        elem(elem(d, "direction-type"), "words", cue["text"], font_style="italic")
+                        if cue["tick"] != base:
+                            elem(d, "offset", cue["tick"] - base)
+                for tick, us in tempos:
                     if base <= tick < end:
                         d = elem(measure, "direction", placement="above")
-                        if tick == base:
+                        if "printed_tempo_marks" in score:
+                            label = tempo_labels.get(tick)
+                        else:
+                            show = tick == base and (not marks or bi == 0 or mark or bi+1 in score.get("printed_tempos",[]))
+                            label = round(60e6/us, 2) if show else None
+                        if label is not None:
                             m = elem(elem(d, "direction-type"), "metronome")
                             elem(m, "beat-unit", "quarter")
-                            elem(m, "per-minute", round(60e6/us, 2))
+                            elem(m, "per-minute", label)
                         else:
                             elem(elem(d, "direction-type"), "words", "", print_object="no")
                         elem(d, "offset", tick-base, sound="yes")
@@ -101,6 +186,17 @@ def musicxml(score, path, selected=PARTS):
                         elem(d, "offset", h["start_tick"]-base)
             for ev in score["score"][part][bi]:
                 frags = fragments(ev)
+                while (harmony_index+1 < len(score["harmonies"]) and
+                       score["harmonies"][harmony_index]["end_tick"] <= base+ev["offset"]):
+                    harmony_index += 1
+                if ev["pitch"] is not None and part != "VP" and not (ev.get("tie_stop") and last_written):
+                    h = score["harmonies"][harmony_index] if score["harmonies"] else None
+                    chord = h["candidates"][h["selected"]] if h else None
+                    if chord and ev["pitch"]%12 not in chord["pcs"] and harmony_index+1 < len(score["harmonies"]):
+                        following = score["harmonies"][harmony_index+1]
+                        if following["start_tick"] < base+ev["offset"]+ev["duration"]:
+                            chord = following["candidates"][following["selected"]]
+                    last_written = written_pitch(ev["pitch"], fifths, chord, mode)
                 for fi, (pos, duration) in enumerate(frags):
                     n = elem(measure, "note")
                     p = ev["pitch"]
@@ -112,11 +208,11 @@ def musicxml(score, path, selected=PARTS):
                         elem(unpitched, "display-octave", 5)
                     else:
                         pitch = elem(n, "pitch")
-                        step, alter = SPELLINGS[p % 12]
+                        step, alter, octave = last_written
                         elem(pitch, "step", step)
                         if alter:
                             elem(pitch, "alter", alter)
-                        elem(pitch, "octave", p//12-1)
+                        elem(pitch, "octave", octave)
                     elem(n, "duration", duration)
                     stop = p is not None and (ev.get("tie_stop") or fi > 0)
                     start = p is not None and (ev.get("tie_start") or fi < len(frags)-1)
@@ -161,9 +257,9 @@ def midi(score, path, selected=PARTS):
         events.append((b["start_tick"], 1, bytes([255, 88, 4, b["numerator"], denom, 24, 8])))
     tracks = [events]
     for p in selected:
-        channel = 9 if p == "VP" else PARTS.index(p)
+        channel, program = playback_assignment(p)
         data = [(0, -2, b"\xff\x03"+vlq(len(p))+p.encode()),
-                (0, -1, bytes([0xc0|channel, 73 if p == "Whistle" else 0]))]
+                (0, -1, bytes([0xc0|channel, program]))]
         for ev in sound_events(score, p):
             data += [(ev["start"], 2, bytes([0x90|channel, ev["pitch"], ev["velocity"]])),
                      (ev["end"], 0, bytes([0x80|channel, ev["pitch"], 0]))]
@@ -177,6 +273,10 @@ def midi(score, path, selected=PARTS):
         data += vlq(end_tick-prev)+b"\xff\x2f\x00"
         raw += b"MTrk"+struct.pack(">I", len(data))+data
     Path(path).write_bytes(raw)
+
+
+def playback_assignment(part):
+    return (9 if part == "VP" else PARTS.index(part), 73 if part == "Whistle" else 0)
 
 
 def read_midi(path):
@@ -194,6 +294,7 @@ def read_midi(path):
         length = int.from_bytes(raw[pos+4:pos+8], "big")
         data = raw[pos+8:pos+8+length]; pos += length+8
         i, tick, running, notes, active = 0, 0, None, [], {}
+        programs, channels, name = [], set(), None
         while i < len(data):
             delta, i = variable(data, i); tick += delta
             status = data[i]
@@ -207,26 +308,50 @@ def read_midi(path):
                 content = data[i:i+size]; i += size
                 if kind == 81:
                     tempos.append((tick, int.from_bytes(content, "big")))
+                elif kind == 3:
+                    name = content.decode("utf-8", errors="replace")
                 continue
             size = 1 if status & 240 in (192, 208) else 2
             values = data[i:i+size]; i += size
             if status & 240 == 144 and values[1]:
                 active[(status & 15, values[0])] = tick
+                channels.add(status & 15)
+            elif status & 240 == 192:
+                programs.append((tick,status & 15,values[0]))
             elif status & 240 == 128 or (status & 240 == 144 and values[1] == 0):
                 key = (status & 15, values[0])
                 notes.append((active.pop(key), tick, key[1]))
         if active:
             raise ValueError("Hanging MIDI note")
-        tracks.append({"notes": sorted(notes), "end_tick": tick})
+        tracks.append({"notes": sorted(notes), "end_tick": tick, "name":name,
+                       "program_changes":programs, "note_channels":sorted(channels)})
     return tracks, tempos
+
+
+def playback_inventory(path):
+    tracks,_=read_midi(path)
+    return {"midi_sha256":sha256(path),"channel_numbering":"0-15","program_numbering":"0-127",
+            "tracks":[{k:t[k] for k in ("name","program_changes","note_channels")} for t in tracks[1:]]}
 
 
 def audit_notation(score, xml_path, midi_path, selected=PARTS):
     root = ET.parse(xml_path).getroot()
     errors = []
+    definitions = {item.get("id"): item for item in root.findall("part-list/score-part")}
     for p, node in zip(selected, root.findall("part")):
-        for bi, measure in enumerate(node.findall("measure")):
+        if p not in ("VP", "Whistle"):
+            instrument = definitions.get(node.get("id"))
+            if (instrument is None or instrument.findtext("midi-instrument/midi-program") != "1"
+                    or instrument.findtext("score-instrument/instrument-name") != "Grand Piano"
+                    or instrument.findtext("score-instrument/instrument-sound") not in (None, "keyboard.piano.grand")):
+                errors.append(f"MusicXML vocal rehearsal instrument differs: {p}")
+        attacks, open_tie = [], False
+        measures = node.findall("measure")
+        if len(measures) != len(score["bars"]):
+            errors.append(f"MusicXML measure count differs: {p}")
+        for bi, (bar, measure) in enumerate(zip(score["bars"], measures)):
             actual = []
+            tick = bar["start_tick"]
             for n in measure.findall("note"):
                 if n.find("rest") is not None:
                     pitch = None
@@ -235,14 +360,35 @@ def audit_notation(score, xml_path, midi_path, selected=PARTS):
                 else:
                     q = n.find("pitch")
                     pitch = (int(q.findtext("octave"))+1)*12+{"C":0,"D":2,"E":4,"F":5,"G":7,"A":9,"B":11}[q.findtext("step")]+int(q.findtext("alter", "0"))
-                actual += [pitch]*(int(n.findtext("duration"))//GRID)
+                duration = int(n.findtext("duration"))
+                ties = {t.get("type") for t in n.findall("tie")}
+                drawn = {t.get("type") for t in n.findall("./notations/tied")}
+                stop = "stop" in ties
+                continues = stop and bool(attacks) and attacks[-1][1:] == (tick, pitch)
+                if ties != drawn or open_tie != stop or (stop and not continues) or (ties and pitch is None):
+                    errors.append(f"MusicXML ties differ: {p} at tick {tick}")
+                if pitch is not None:
+                    if continues:
+                        attacks[-1] = (attacks[-1][0], tick + duration, pitch)
+                    else:
+                        attacks.append((tick, tick + duration, pitch))
+                open_tie = "start" in ties
+                actual += [pitch]*(duration//GRID)
+                tick += duration
             expected = [ev["pitch"] for ev in score["score"][p][bi] for _ in range(ev["duration"]//GRID)]
             if actual != expected:
                 errors.append(f"MusicXML differs: {p} bar {bi+1}")
+        expected_attacks = [(ev["start"], ev["end"], ev["pitch"]) for ev in sound_events(score, p)]
+        if open_tie or attacks != expected_attacks:
+            errors.append(f"MusicXML sounding attacks differ: {p}")
     tracks, tempos = read_midi(midi_path)
     if tempos != tempo_events(score):
         errors.append("MIDI tempo map differs")
     for p, track in zip(selected, tracks[1:]):
+        channel,program = playback_assignment(p)
+        if (track["name"]!=p or track["program_changes"]!=[(0,channel,program)] or
+                any(c!=channel for c in track["note_channels"])):
+            errors.append(f"MIDI rehearsal instrument or channel differs: {p}")
         expected = sorted((e["start"], e["end"], e["pitch"]) for e in sound_events(score, p))
         if expected != track["notes"]:
             errors.append(f"MIDI differs: {p}")
@@ -258,6 +404,21 @@ def export_bundle(store, cfg):
         raise ValueError("Cannot export a score with validation errors")
     if report.get("score_digest") != digest(score) or report.get("scope") != [1, len(score["bars"])]:
         raise ValueError("Validation is stale or covers only part of the score; validate this exact score before exporting")
+    generation = None
+    evidence = store.read("evidence.json")
+    if evidence.get("performance_sections"):
+        generation = store.read("generation.json") if store.path("generation.json").is_file() else {}
+        if generation.get("score_digest") != digest(score) or generation.get("evidence_digest") != digest(evidence):
+            raise ValueError("This score has diverged from the recording generator. Regenerate from the recording before exporting.")
+        from .recording_arranger import realize
+        arrangement = cfg["arrangement"]
+        replay = realize(evidence, generation["section_plan"], arrangement["title"], arrangement["max_phrase_seconds"])
+        if score.get("listening_mix") == "sustained_voices" and "ensemble_phrasing" in evidence:
+            # Match the original receipt, including its obsolete playback-only metadata.
+            replay["listening_mix"] = score["listening_mix"]
+        if digest(replay) != generation["score_digest"]:
+            raise ValueError("The saved score could not be reproduced from its recording and section plan. Regenerate before exporting.")
+        store.log("recording_replay", passed=True, score_digest=generation["score_digest"])
     name = f"exports/revision-{score['revision']:05d}"
     base_name, attempt = name, 1
     while store.path(name).exists():
@@ -268,6 +429,8 @@ def export_bundle(store, cfg):
     for folder in ("scores", "midi", "audio", "logs"):
         (root/folder).mkdir(exist_ok=True)
     write_json(root/"score.json", score)
+    if generation:
+        write_json(root/"generation.json", generation)
     errors = []
     for label, parts in [("Full_Score", PARTS)]+[(p, [p]) for p in PARTS]:
         xp, mp = root/"scores"/(label+".musicxml"), root/"midi"/(label+".mid")
@@ -276,6 +439,7 @@ def export_bundle(store, cfg):
         errors += audit_notation(score, xp, mp, parts)
     if errors:
         raise RuntimeError("Export round-trip failed: "+"; ".join(errors))
+    write_json(root/"playback.json",playback_inventory(root/"midi/Full_Score.mid"))
     store.log("notation_audit", passed=True, files=16)
     command([cfg["render"]["python"], "-m", "vibacappella.render", str(store.root), name],
             store.path("logs/render.log"), cfg["render"]["timeout_seconds"], worker_env(), [cfg["llm"]["api_key_env"]])

@@ -13,7 +13,7 @@ from vibacappella.arrange import arrange_bars
 from vibacappella.cli import create_run
 from vibacappella.config import load_config, endpoint_config
 from vibacappella.demo import fixture, ScriptedClient
-from vibacappella.export import musicxml, midi, audit_notation, read_midi
+from vibacappella.export import musicxml, midi, audit_notation, read_midi, written_pitch
 from vibacappella.llm import Client
 from vibacappella.music import empty_score, check_evidence, sound_events, note, fill_rests, tick_to_seconds
 from vibacappella.storage import Store, write_json, digest
@@ -135,6 +135,57 @@ class MusicalInvariants(Base):
 
 
 class ExportRoundTrip(Base):
+    def test_vocal_musicxml_selects_piano_and_rejects_a_changed_timbre(self):
+        from xml.etree import ElementTree as ET
+
+        score = self.arrange()
+        xp, mp = self.store.path("full.musicxml"), self.store.path("full.mid")
+        musicxml(score, xp)
+        midi(score, mp)
+        tree = ET.parse(xp)
+        for definition in tree.findall("part-list/score-part"):
+            if definition.findtext("part-name") in ("Lead", "Soprano", "Alto", "Tenor", "Bass"):
+                self.assertEqual(definition.findtext("score-instrument/instrument-sound"), "keyboard.piano.grand")
+                self.assertEqual(definition.findtext("midi-instrument/midi-program"), "1")
+        tree.find("part-list/score-part/score-instrument/instrument-sound").text = "voice.soprano"
+        tree.write(xp)
+        self.assertIn("MusicXML vocal rehearsal instrument differs: Lead", audit_notation(score, xp, mp))
+
+    def test_legacy_preview_setting_uses_only_rehearsal_sounds(self):
+        try:
+            import numpy as np
+            from vibacappella import samples
+        except ImportError:
+            self.skipTest("local audio dependencies required")
+        from unittest.mock import Mock
+        from vibacappella.render import render_audio
+
+        score = self.arrange()
+        score["listening_mix"] = "sustained_voices"
+        root = Path(self.work.name)
+        audio = root / "audio"
+        audio.mkdir()
+        (audio / "Choir_Preview.mp3").touch()
+        soundfont = root / "fixture.sf3"
+        soundfont.touch()
+        self.cfg["render"].update(mp3=False, soundfont=str(soundfont))
+        bank = Mock(hash="test", used={}, ph=[("aahs", 52, 0), ("oohs", 53, 0), ("end", 0, 0)])
+        bank.tone.side_effect = lambda *args: np.full((64, 2), .003, dtype=np.float32)
+        with patch.object(samples, "SampleBank", return_value=bank):
+            rendered = render_audio(score, root, self.cfg)
+        self.assertEqual({c.args[:2] for c in bank.tone.call_args_list}, {(0, 0), (0, 73), (128, 0)})
+        self.assertEqual(rendered["voices"], "Grand Piano")
+        self.assertNotIn("Choir_Preview", rendered["metrics"])
+        self.assertFalse(any(audio.glob("Choir_Preview.*")))
+
+    def test_written_chord_tones_leading_tones_and_octave_boundaries(self):
+        chord = dict(symbol="D",pcs=[2,6,9])
+        self.assertEqual(written_pitch(66,-2,chord,"minor"), ("F",1,4))
+        self.assertEqual(written_pitch(66,-2,dict(symbol="Dsus4",pcs=[2,7,9]),"minor"), ("F",1,4))
+        self.assertEqual(written_pitch(60,4,dict(symbol="G#",pcs=[8,0,3]),"minor"), ("B",1,3))
+        self.assertEqual(written_pitch(65,6,None,"major"), ("E",1,4))
+        self.assertEqual(written_pitch(70,-3,None,"minor"), ("B",-1,4))
+
     def test_stale_validation_blocks_export(self):
         from vibacappella.export import export_bundle
         self.arrange()

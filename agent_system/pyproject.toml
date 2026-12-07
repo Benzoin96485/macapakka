@@ -11,7 +11,10 @@ dependencies = []
 
 [project.optional-dependencies]
 audio = ["numpy>=1.24,<3", "scipy>=1.10", "librosa>=0.10,<0.12", "soundfile>=0.12", "basic-pitch[onnx]>=0.4,<0.5", "demucs>=4,<5"]
+bs-roformer = ["torch>=2.1", "einops>=0.6.1", "rotary-embedding-torch>=0.9", "beartype>=0.18", "PyYAML>=6", "packaging>=23", "numpy>=1.24,<3", "soundfile>=0.12", "scipy>=1.10"]
 game = ["onnxruntime>=1.16"]
+beats = ["beat-this>=1.1,<2"]
+word-activity = ["faster-whisper>=1.2,<2"]
 samples = ["numpy>=1.24,<3", "scipy>=1.10", "soundfile>=0.12"]
 pdf = ["reportlab>=4"]
 

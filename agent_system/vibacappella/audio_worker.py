@@ -3,13 +3,26 @@ import math
 from pathlib import Path
 import sys
 
-from .music import TPQ, GRID, QUALITIES, NAMES, check_evidence, seconds_to_tick
+from .music import TPQ, GRID, QUALITIES, NAMES, check_evidence, check_timing, seconds_to_tick
 from .storage import Store, command, read_json, sha256
+
+
+def read_recording_timing(path, audio_sha256, duration_seconds):
+    document = read_json(path)
+    if document.get("audio_sha256") != audio_sha256:
+        raise ValueError("The tempo map belongs to a different recording")
+    timing, bars = document["timing"], document["bars"]
+    check_timing(timing, bars, duration_seconds)
+    return timing, bars
 
 
 def build_timing(y, sr, cfg):
     import librosa
     import numpy as np
+    from .performance_clock import performance_clock
+    measured = performance_clock(y, sr, cfg)
+    if measured:
+        return measured
     duration = len(y)/sr
     explicit = cfg["tempo"] > 0
     tempo, beats = librosa.beat.beat_track(y=y, sr=sr, hop_length=512, units="time")
@@ -38,6 +51,16 @@ def build_timing(y, sr, cfg):
         numerator, denominator = map(int, meter.split("/"))
     if denominator not in (2, 4, 8, 16) or not 1 <= numerator <= 12:
         raise ValueError("Unsupported meter")
+    if not explicit and start == 0 and len(beats) >= 4:
+        from .performance_clock import amplitude_and_attacks, metrical_clock
+        attacks, power, beginning, release = amplitude_and_attacks(y,sr)
+        pulses = numerator//3 if denominator==8 and numerator>=6 and numerator%3==0 else numerator
+        if len(attacks):
+            beat_power = np.array([max(power[abs(attacks-t)<.09],default=0.) for t in beats])
+            phase = max(range(min(pulses,len(beats))),key=lambda k: np.mean(beat_power[k::pulses]))
+            clock = metrical_clock(beats,beats[phase::pulses],attacks,power,beginning,release,f"{numerator}/{denominator}")
+            if clock:
+                return *clock, alerts+["Beat tracker with measured pickup, local beat spacing and sounding release."]
     bar_ticks = int(numerator*4/denominator*TPQ)
     if explicit or len(beats) < 4:
         seconds = np.arange(start, duration, 60/tempo).tolist()
@@ -60,7 +83,7 @@ def build_timing(y, sr, cfg):
     return {"anchors": [{"tick": i*TPQ, "seconds": float(t)} for i, t in enumerate(seconds)]}, bars, alerts
 
 
-def transcribe(path, source, backend):
+def transcribe(path, source, backend, *, onset_threshold=.5, frame_threshold=.3, minimum_note_ms=90):
     import librosa
     import numpy as np
     import scipy.signal
@@ -73,8 +96,8 @@ def transcribe(path, source, backend):
         onnx = Path(ICASSP_2022_MODEL_PATH).parent / "nmp.onnx"
         if not onnx.exists():
             raise FileNotFoundError("Install Basic Pitch ONNX model assets; nmp.onnx was not found")
-        _, _, rows = predict(str(path), Model(str(onnx)), onset_threshold=.5, frame_threshold=.3,
-                             minimum_note_length=90, minimum_frequency=30 if source == "bass" else 60,
+        _, _, rows = predict(str(path), Model(str(onnx)), onset_threshold=onset_threshold, frame_threshold=frame_threshold,
+                             minimum_note_length=minimum_note_ms, minimum_frequency=30 if source == "bass" else 60,
                              maximum_frequency=2200, multiple_pitch_bends=False)
         data = [(float(a), float(b), int(p), float(c)) for a, b, p, c, *_ in rows]
     elif backend == "pyin":
@@ -195,15 +218,9 @@ def main():
         command([sys.executable, "-m", "demucs", "-n", ac["demucs_model"], "-d", ac["device"],
                  "--float32", "--out", store.path("work/separated"), inp],
                 store.path("logs/demucs.log"), ac["timeout_seconds"])
-        stems = store.path("work/separated") / ac["demucs_model"] / "input"
-        paths = {p.stem: p for p in stems.glob("*.wav")}
-    elif ac["separation"] == "provided":
-        stems = Path(ac["stems_dir"]).expanduser().resolve()
-        paths = {p.stem: p for p in stems.glob("*.wav") if p.stem in ("piano", "vocals", "bass", "other", "guitar", "drums", "flute", "lead", "backing")}
-        if not paths:
-            raise ValueError("No recognized .wav stems found in stems_dir")
-    else:
-        paths = {"mix": inp}
+    from .analysis import recording_paths
+    paths = recording_paths(store, ac, require_stems=True)
+    if ac["separation"] == "none":
         alerts.append("No source separation: piano/backing/flute attribution is unavailable; transcription is a rough draft.")
     provenance = {}
     for name, p in paths.items():
@@ -211,14 +228,24 @@ def main():
             raise ValueError(f"Stem duration differs from original: {name}. Supply stems with a shared zero-time origin.")
         provenance[name] = {"sha256": sha256(p), "duration": sf.info(p).duration}
     y, sr = librosa.load(inp, sr=22050)
-    timing, bars, timing_alerts = build_timing(y, sr, ac)
+    if ac.get("timing_file"):
+        timing, bars = read_recording_timing(Path(ac["timing_file"]).expanduser(),
+                                             store.read("state.json")["input_sha256"], info.duration)
+        timing_alerts = []
+    else:
+        timing, bars, timing_alerts = build_timing(y, sr, ac)
     notes = []
     for name, path in paths.items():
-        if name == "drums":
+        if name in ("drums", "vocals_alt", "accompaniment"):
             continue
         cache = store.path(f"work/transcriptions/{name}.json")
-        if cache.exists():
-            rows = read_json(cache)
+        from importlib.metadata import version
+        signature = dict(stem_sha256=provenance[name]["sha256"], source=name, backend=ac["transcriber"],
+                         package_version=version("basic-pitch" if ac["transcriber"]=="basic_pitch" else "librosa"),
+                         adapter_sha256=sha256(__file__))
+        cached = read_json(cache) if cache.exists() else None
+        if isinstance(cached, dict) and cached.get("signature") == signature:
+            rows = cached["notes"]
         else:
             print(f"Transcribing {name}", flush=True)
             rows = transcribe(path, name, ac["transcriber"])
@@ -228,9 +255,9 @@ def main():
                     n.update(role="flute", instrument_confidence=1.0, attribution="provided_flute_stem")
                 elif name in ("lead", "backing"):
                     n["role"] = name
-            store.write(f"work/transcriptions/{name}.json", rows)
+            store.write(f"work/transcriptions/{name}.json", dict(signature=signature,notes=rows))
         notes += rows
-    if ac["lead_backend"] == "game" and "vocals" in paths:
+    if ac["lead_backend"] == "game" and "vocals" in paths and "lead" not in paths:
         from .game import transcribe_game
         lead = transcribe_game(paths["vocals"], ac["game_model_dir"], ac["game_language"])
         for n in notes:
@@ -243,13 +270,29 @@ def main():
         classify_vocals(notes)
         alerts.append("Lead and backing separation is provisional; a singing-specific model or corrected note evidence improves it.")
     drums = drum_evidence(paths["drums"]) if "drums" in paths else []
-    if "flute" not in paths:
-        alerts.append("No verified flute source. Whistle stays silent until flute note IDs are supplied in corrected evidence; 'other' is not assumed to be flute.")
     e = dict(schema_version=1, audio_sha256=store.read("state.json")["input_sha256"],
              duration_seconds=info.duration, timing=timing, bars=bars, notes=notes, drums=drums,
              alerts=alerts+timing_alerts, provenance={"stems": provenance, "transcriber": ac["transcriber"],
              "human_review": False, "separation": ac["separation"]})
-    e["harmonies"] = harmonic_candidates(e)
+    from .recording_harmony import chord_chart
+    e["harmonies"] = chord_chart(e, paths, inp)
+    from .ensemble_harmony import chord_guides, decode
+    guides = chord_guides(paths, inp, ac.get("chord_backend", "auto"))
+    e["harmonies"], key_marks = decode(e, guides)
+    e["provenance"]["chord_guides"] = guides
+    from .foreground import transcribe_foreground
+    transcribe_foreground(e, paths, inp, ac)
+    from .recording_sections import analyze_sections
+    analyze_sections(e, paths, inp, ac, collect_keyboard=False)
+    from .ensemble_phrases import analyze_ensemble
+    analyze_ensemble(e, inp, key_marks)
+    if cfg["arrangement"].get("engine") == "composer":
+        e["composition_format"] = "phrase-score/1"
+    e["provenance"]["analysis_code"] = {name:sha256(Path(__file__).with_name(name+".py")) for name in (
+        "audio_worker","performance_clock","recording_harmony","recording_sections","acoustic_attacks",
+        "foreground","melody_features","instrument_tags","game","ensemble_harmony","ensemble_phrases")}
+    if not e["provenance"]["foreground"]["flute_regions"]:
+        e["alerts"].append("No attributable flute passage. A supplied flute stem or the local AudioSet instrument model can identify whistle material.")
     check_evidence(e)
     store.write("evidence.json", e)
     print(f"Evidence complete: {len(notes)} notes, {len(bars)} bars", flush=True)

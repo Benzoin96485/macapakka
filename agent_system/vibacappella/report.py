@@ -5,15 +5,34 @@ import json
 
 from .storage import write_json
 from .music import PARTS
+from .form import form_for_run
+from .acoustic_attacks import observations_for
 
 
 def create_report(store, root):
     score, evidence, validation = store.read("score.json"), store.read("evidence.json"), store.read("validation.json")
     render = json.loads((root/"audio_render.json").read_text())
     counts = Counter(ev["role"] for bars in score["score"].values() for bar in bars for ev in bar if ev["pitch"] is not None)
+    form = form_for_run(store,evidence,store.read("config.json")["arrangement"]["window_bars"])
+    write_json(root/"form.json",form)
+    acoustic=observations_for(store,evidence)
+    if acoustic:
+        write_json(root/"mixture-attacks.json",acoustic)
+    directions = score.get("section_directions",{})
+    selected = []
+    for d in score["decisions"]:
+        if d.get("tool")=="select_phrase_take":
+            item=dict(d)
+            path="takes/"+d["take_id"]+".json"
+            if store.path(path).is_file():
+                item["edits"]=store.read(path)["patch"]["edits"]
+            selected.append(item)
     report = {"status": "exported_draft_needs_review", "human_listening_review": False,
               "bars": len(score["bars"]), "roles": dict(counts), "source_alerts": evidence.get("alerts", []),
               "validation": validation, "agent_reviews": score["review_notes"],
+              "section_directions": directions, "selected_phrase_takes": selected,
+              "source_review_items": len(form["review_queue"]), "form_file":"form.json","midi_inventory":"playback.json",
+              "mixture_attack_file":"mixture-attacks.json" if acoustic else None,
               "audio_backend": render["backend"], "input_sha256": score["source_sha256"]}
     write_json(root/"review.json", report)
     audio = "mp3" if (root/"audio/Full_Mix.mp3").exists() else "wav"
@@ -31,7 +50,7 @@ def create_report(store, root):
 <p><audio controls preload="none" src="audio/Without_Lead.{audio}"></audio> 去主唱</p></header>
 <table><tr><th>声部</th><th>谱面</th><th>独听</th><th>突出声部练习</th></tr>{rows}</table>
 <h2>需要核对的证据</h2><ul>{warnings}</ul><details><summary>自动检查与 agent 审校记录</summary><pre>{escape(json.dumps(report, ensure_ascii=False, indent=2))}</pre></details>
-<p><a href="manifest.json">文件校验单</a> · <a href="review.json">完整审校记录</a></p></html>'''
+<p><a href="form.json">段落、旋律再现与待听证据</a> · <a href="playback.json">实际 MIDI 轨与音色</a> · <a href="manifest.json">文件校验单</a> · <a href="review.json">完整审校记录</a></p></html>'''
     (root/"review.html").write_text(html, encoding="utf-8")
     (root/"README.txt").write_text("Open review.html for scores and rehearsal tracks.\n"
         "Automatic draft: human listening and score review still required.\n"
