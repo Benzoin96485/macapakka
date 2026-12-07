@@ -221,6 +221,11 @@ def reduce_isolated_flourishes(layers, bars):
                 continue
             best=max(batch,key=lambda n:(n["end_tick"]-n["start_tick"],n.get("strength",0),-n["start_tick"]))
             out.append(dict(best,start_tick=a,end_tick=max(z,best["end_tick"])))
+        # Moving a rolled figure to the beat can overlap the preceding sustain.
+        # A singer releases that note when the next attack enters.
+        for i, (note, following) in enumerate(zip(out, out[1:])):
+            if note["end_tick"] > following["start_tick"]:
+                out[i] = dict(note, end_tick=following["start_tick"])
         layers[lane]=out
 
 

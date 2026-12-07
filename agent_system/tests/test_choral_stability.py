@@ -90,6 +90,15 @@ class ChoralStabilityTests(unittest.TestCase):
             [n["pitch"] for n in layers["top"]], [60, 64, 67, 65, 69, 72, 67]
         )
         self.assertEqual(layers["top"][-1]["end_tick"], 3 * TPQ)
+        delayed = part(same)
+        delayed[5]["end_tick"] = 2 * TPQ + GRID
+        for note in delayed[6:]:
+            note["start_tick"] += GRID
+            note["end_tick"] += GRID
+        layered = dict(top=delayed, inner=part([[48], [53], [55]]), foot=[])
+        reduce_isolated_flourishes(layered, bars)
+        self.assertEqual(layered["top"][-2]["end_tick"], layered["top"][-1]["start_tick"])
+        self.assertEqual(delayed[5]["end_tick"], 2 * TPQ + GRID)
         solo = dict(top=part(same), inner=[], foot=[])
         reduce_isolated_flourishes(solo, bars)
         self.assertEqual(len(solo["top"]), 9)
