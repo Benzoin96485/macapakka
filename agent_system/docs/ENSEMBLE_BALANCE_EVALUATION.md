@@ -1,33 +1,33 @@
-# 《How Far I’ll Go》声部与过渡复核
+# “How Far I’ll Go”: Review of Vocal Parts and Transitions
 
-从 Auliʻi Cravalho 的电影原声版重新生成 56 小节。沿用同一原录音的全长分离音频，重新测量拍位、和声与声部材料，再写谱和渲染。新谱冻结后，与 HFIG 的旧版和独立人声测量对照。录音 SHA-256 为 `db89cba907ac96e084e7fa2fbbbd0e34990745dc4b5e69c55cb865552283563e`。[总谱](../runs/phrase-balance-hfig/exports/revision-00001-render-002/scores/Full_Score.pdf) · [六段同步对照试听](../runs/phrase-balance-hfig/evaluation/重点小节对照.html)
+All 56 measures were regenerated from Auliʻi Cravalho’s film soundtrack recording. Using full-length stems separated from that same recording, we remeasured beat positions, harmony, and the material in each part before scoring and rendering the arrangement. Once the new score was frozen, we compared it with the previous HFIG arrangement and with independent vocal measurements. The recording’s SHA-256 hash is `db89cba907ac96e084e7fa2fbbbd0e34990745dc4b5e69c55cb865552283563e`. [Full score](../runs/phrase-balance-hfig/exports/revision-00001-render-002/scores/Full_Score.pdf) · [Six synchronized listening comparisons](../runs/phrase-balance-hfig/evaluation/%E9%87%8D%E7%82%B9%E5%B0%8F%E8%8A%82%E5%AF%B9%E7%85%A7.html)
 
-## 原因与系统改动
+## Causes and System Changes
 
-| 问题 | 定位与改动 |
+| Issue | Diagnosis and changes |
 |---|---|
-| 前奏的细节消失 | 旧指令鼓励在前奏、交接、转调准备处一起唱长音，执行层又会清空整小节的音。新版用音高能量的集中程度、起音和各条线的独立性来辨认滚奏。可辨认的上方旋律仍可保留。遇到氛围音响时，模型要写出人声短句和进退的次序。 |
-| 无依据的低音与和弦变化 | 旧读法把分轨归一化，极弱的串音也能产生明显谱峰。新版按共同的 dBFS 标尺给分轨加权，同时比较原混音与独立伴奏的两个和弦读法。低音若属于三和弦，先考虑转位。延留或经过音可以只交给一名歌手。 |
-| 听不出过渡的主次 | 模型现在可按小节查询各层的逐拍音量、上方显著音高及其相对强度。它可以直接写伴唱音符、指定谁在哪一拍换气或让出弱起，并写出跨拍的力度变化。每个检测到的转调都单独写准备和落点。 |
-| 自审没有检验写出来的效果 | 第一轮写完后实际渲染全谱与分轨。第二轮对照实际谱音、延音、排练音量、起音和原声读数，可以修改织体和力度。最后重演整谱，检查邻近小节的新跳进和密集音群，并核对 MuseScore 原生谱中的发夹。 |
+| Intro details were lost | The old instructions encouraged all parts to sustain notes together in intros, at handoffs, and in the lead-up to key changes. The execution layer could also clear an entire measure of notes. The new version identifies rolls by how tightly energy is concentrated at particular pitches, by note onsets, and by the independence of the lines. A distinct melody above a roll can still be retained. For atmospheric textures, the model must write short vocal phrases and specify the order of entries and withdrawals. |
+| Unsupported changes in the bass and harmony | The old analysis normalized each stem separately, so even very faint bleed could produce prominent spectral peaks. The new version weights the stems on a common dBFS scale and compares two chord readings: one from the original mix and one from the isolated accompaniment. If the bass note belongs to the triad, an inversion is considered first. A suspension or passing tone can be assigned to just one singer. |
+| It was hard to hear which part had priority in a transition | For any measure, the model can now retrieve beat-by-beat levels for each layer, along with prominent upper pitches and their relative strengths. It can notate backing vocals directly, specify who breathes on which beat or leaves room for a pickup, and write dynamic changes that span beats. Each detected modulation gets its own written preparation and arrival. |
+| The self-review did not test how the score actually sounded | After the first writing pass, both the full score and the individual stems are rendered. On the second pass, the model checks the actual scored pitches, sustains, rehearsal levels, and onsets against measurements from the original recording and can revise the texture and dynamics. Finally, the full score is played back again to check neighboring measures for new leaps and dense note clusters, and the hairpins are verified in the native MuseScore file. |
 
-两首录音给出了不同的前奏读法。EYKM 第 1–5、6–10 小节的音高集中度为 0.679、0.671，起音对比为 0.241、0.242，两段均判作滚奏。HFIG 第 1–5 小节对应为 0.326、0.150，判作氛围织体。这次另用两个调和速度检查了分解和弦、上方音阶旋律、弥散音响和独立于滚奏的长音旋律。EYKM 仅用于检查识别。[分析与回归测试](../tests/test_ensemble_balance.py)
+The two recordings yielded different readings of their intros. In EYKM, measures 1–5 and 6–10 had pitch concentration values of 0.679 and 0.671 and onset contrast values of 0.241 and 0.242, respectively. Both passages were classified as rolls. In HFIG, measures 1–5 had a pitch concentration of 0.326 and an onset contrast of 0.150 and were classified as an atmospheric texture. Additional checks in two keys and at two tempos covered arpeggios, upper-register scalar melodies, diffuse textures, and sustained melodies independent of a roll. EYKM was used only to check the classification. [Analysis and regression tests](../tests/test_ensemble_balance.py)
 
-## 对照结果
+## Comparison Results
 
-| 小节 | 上一版 | 这一版 |
+| Measures | Previous version | This version |
 |---|---|---|
-| 1–5 | 五小节都按柱式和弦处理。 | 女高在第 2 小节唱 B4–E5–B4，第 3 小节以 B4–A4–B4 回答。男低和女中错开进入，第 5 小节收弱交给主唱。这条女高线是编创。 |
-| 14 | 在正确的 C♯m 上，女高女中先后与主唱挤在 E4 一带。 | 女高 G♯4、女中 E4、男高 G♯3、男低 C♯3。两个上声部与主唱同音的重叠时长逐声部相加，从 2.62 秒降至 1.50 秒。 |
-| 22 | Esus4/F → E/F，男低唱 F2。 | 整小节 E 大三和弦，男低 E3，女中 E4→B3。原混音和独立伴奏均支持 E。 |
-| 35 | D♯sus2 → D♯m。 | B → B/D♯ → B。男低 B2–D♯3–B2，男高 F♯3。低音转位的精确时刻仍比和弦根音难判。 |
-| 37–39 | 第 37 小节开头和第 38 小节末分别出现 Asus4。 | 保留借用的 Am。第 38 小节女高唱 C5–A4–C5，渐强到 mf 再回到 p。VP 在最后一拍休止，第 39 小节回 E。录音可确认上方 C 和整体增响，转折的具体节奏含编创。 |
-| 46–47 | A 低音上轮换四个和弦标记。 | 第 46 小节保持 A，女高后半句 E4–D4。进入 F 调时，女中 C♯4→C4、男高在新调重唱共同音 A3、男低 A2→F2。转调前四个伴唱从 p 推到 mp。 |
+| 1–5 | All five measures were treated as block chords. | The soprano sings B4–E5–B4 in measure 2 and answers with B4–A4–B4 in measure 3. The bass and alto enter at different times, then taper off in measure 5 to hand over to the lead. The soprano line was newly composed for the arrangement. |
+| 14 | The C♯m chord is correct, but the soprano and alto take turns crowding the lead around E4. | Soprano G♯4, alto E4, tenor G♯3, bass C♯3. Summed separately for the two upper parts, the time spent in unison with the lead drops from 2.62 seconds to 1.50 seconds. |
+| 22 | Esus4/F → E/F, with F2 in the bass. | An E major triad throughout the bar, with E3 in the bass and E4→B3 in the alto. Both the original mix and the isolated backing track support E. |
+| 35 | D♯sus2 → D♯m. | B → B/D♯ → B. The bass sings B2–D♯3–B2 and the tenor sings F♯3. The exact timing of the inversion remains harder to hear than the chord root. |
+| 37–39 | Asus4 appears at the start of bar 37 and again at the end of bar 38. | Keep the borrowed Am. In bar 38, the soprano sings C5–A4–C5, building to mf and easing back to p. VP rests on the final beat, and bar 39 returns to E. The recording confirms the upper C and the overall swell; the exact rhythm of the transition is partly an arranging choice. |
+| 46–47 | Four chord symbols alternate over an A bass. | Hold A through bar 46, with E4–D4 in the soprano in the second half of the phrase. As the key changes to F, the alto moves C♯4→C4, the tenor rearticulates the common tone A3 in the new key, and the bass moves A2→F2. All four backing voices build from p to mp before the modulation. |
 
-## 验证与听辨边界
+## Verification and the limits of listening
 
-全谱 7 个谱表、8 页。MuseScore 原生回放的 736 次起音与生成谱的音高和拍位一致。原生谱保留了四个伴唱谱表上共 71 个渐强或渐弱发夹。六段对照可在同一乐句位置切换原录音、上一版、新版和新版四声部伴唱。[原生回放核验](../runs/phrase-balance-hfig/exports/revision-00001-render-002/native-performance.json) · [逐小节声部数据](../runs/phrase-balance-hfig/evaluation/passage-check.json)
+The full score has 7 staves and spans 8 pages. All 736 note onsets in native MuseScore playback match the generated score in pitch and beat position. The native score retains all 71 crescendo and diminuendo hairpins across the four backing-vocal staves. In each of six comparison excerpts, listeners can switch at the same point in the phrase between the original recording, the previous version, the new version, and the new version's four backing parts alone. [Native playback verification](../runs/phrase-balance-hfig/exports/revision-00001-render-002/native-performance.json) · [Bar-by-bar part data](../runs/phrase-balance-hfig/evaluation/passage-check.json)
 
-独立的 pYIN 主唱测量使用另一条全长人声分离轨。选第 13–15、21–23、34–39、45–48 小节，把至少连续五帧的稳定音作为起音候选，按 120 毫秒容差一对一匹配。两版各匹配 40 个，均漏配 21 个。谱上未配对的起音从 59 个降到 58 个，配对中音高相同的从 34 个增到 35 个。两版的起音误差中位数均为 58 毫秒。该方法容易漏掉同音换字。全曲共同的 2,893 个可测帧内，75 音分以内的比例从 88.4% 到 88.2%。这次主要听得见的变化在伴唱和段落交接。[冻结谱与录音核验](../runs/phrase-balance-hfig/evaluation/performance-check.json)
+An independent pYIN analysis of the lead used a different full-length isolated vocal track. In bars 13–15, 21–23, 34–39, and 45–48, notes with stable pitch for at least five consecutive frames served as onset candidates for one-to-one matching with a tolerance of 120 milliseconds. Each version matched 40 candidates and missed 21. Unmatched score onsets fell from 59 to 58, while the number of matched pairs with identical pitches rose from 34 to 35. The median onset error was 58 milliseconds in both versions. This method tends to miss syllable changes on a repeated pitch. Across the 2,893 measurable frames common to both versions over the full song, the proportion within 75 cents went from 88.4% to 88.2%. The most audible changes in this revision are in the backing vocals and the transitions between sections. [Frozen score and recording verification](../runs/phrase-balance-hfig/evaluation/performance-check.json)
 
-仍值得复听的是第 7 小节男低 E3→F♯2 的下行小七度，以及第 50 小节 B♭ 低音上持续一拍的主唱 A4。A4 有原录音旋律线的依据。模型使用 `openai/gpt-6.2-astra`，65 次请求中 64 次返回费用回执，已回报合计 US$5.36，包含恢复运行的调用。逐项审听依据保存在原录音测量和排练录音中。尚未经过真人合唱试唱。[两轮写谱与复核记录](../runs/phrase-balance-hfig/exports/revision-00001-render-002/passage-writing.json)
+Two spots still merit another listen: the descending minor seventh E3→F♯2 in the bass in bar 7, and the lead's A4 held for one beat over a B♭ bass in bar 50. The melodic line in the original recording supports the A4. The model used was `openai/gpt-6.2-astra`. Of 65 requests, 64 returned cost receipts; reported charges totaled US$5.36, including calls made when the run resumed. The evidence for each listening judgment is preserved in the measurements from the original recording and in the rehearsal recordings. The arrangement has not yet been tried out by a live vocal ensemble. [Records of two rounds of scoring and review](../runs/phrase-balance-hfig/exports/revision-00001-render-002/passage-writing.json)

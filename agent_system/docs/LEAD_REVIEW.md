@@ -1,60 +1,60 @@
-# 扒谱后的主唱自检
+# Lead vocal self-check after transcription
 
-默认编曲流程从录音写出主唱后，先让配置的 Prime 模型审一次这条旋律，再开始选伴唱。模型可以查看原录音秒数对应的小节、谱上音高与实际波形测量，也可以指定一小段做第二次转录。它每项给出“疑似错误”“证据不足”或“倾向原谱”及理由。编曲者能看到本句疑似问题，排练页能在原录音、人声分轨、照谱弹奏的钢琴间对听。自动审查产生批注，主唱音符保留原始转录。
+In the default arranging workflow, once the lead vocal has been transcribed from the recording, the configured Prime model reviews the melody before backing vocal selection begins. The model can see which measures correspond to timestamps in the original recording, compare notated pitches with measurements from the waveform, and select a short passage for a second transcription. For each item, it returns a verdict of “suspected error,” “insufficient evidence,” or “evidence favors the original notation,” along with its reasoning. The arranger can see suspected issues in the current phrase. On the rehearsal page, they can switch among the original recording, the vocal stem, and a piano rendering of the notation to compare them by ear. The automated review adds annotations without changing the transcribed lead vocal notes.
 
-这一步借鉴了 Bitwize 的做法，将录音复核单独设为一个环节，给听者留下可以回到原声判断的具体问题。这里检查的是歌手唱出的音高和起音，测量在本机完成。[Bitwize 的 check-take](https://github.com/bitwize-music-studio/claude-ai-music-skills/blob/main/skills/check-take/SKILL.md)
+Following Bitwize's approach, this workflow makes reviewing the recording a separate step and gives listeners specific questions they can resolve by returning to the original audio. The check focuses on the pitches the singer sang and when each note began. Measurements are made locally. [Bitwize's check-take](https://github.com/bitwize-music-studio/claude-ai-music-skills/blob/main/skills/check-take/SKILL.md)
 
-## 怎么运行
+## How to run it
 
-在 `agent_system/` 内运行。完整编曲会自动自检。已有本机录音分析时，也可以单独付费审主唱。
+Run it within `agent_system/`. A full arrangement runs the self-check automatically. If a local analysis of the recording is already available, you can also pay for a standalone review of the lead vocal.
 
 ```sh
 python -m vibacappella run recording.flac --config studio.toml --run-dir runs/new
 python -m vibacappella review-lead runs/new
 ```
 
-只需要扒谱和自检时，先运行 `analyze`，再运行 `review-lead`。两步使用同一份录音分析和配置。随后 `resume` 会复用相符的逐批判断。对有自检记录的冻结总谱，命令会核对记录并返回试听页路径。对于较早版本，它会针对当时冻结的主唱声部生成单独的审查记录。
+If you only need transcription and a self-check, run `analyze` first, then `review-lead`. Both steps use the same recording analysis and configuration. `resume` will then reuse the verdicts from matching batches. For a frozen full score with an existing self-check record, the command verifies the record and returns the path to the listening page. For older versions, it generates a separate review record for the lead vocal part as it was frozen at the time.
 
-## 模型用什么来判断
+## What evidence the model uses
 
-1. 从完整、已核验的音频重新测量基频和起音。每 20 毫秒估一次音高，将谱上每个音的中段与声学轮廓比较。保留可用帧数、强有声帧数、音高的中位偏差与变化范围。两个分轨文件内容相同只算一份。自动扫过休止及长音内部，寻找可能被吞掉的音。
-2. 频谱瞬态与稳定音高段的起点共同提供起音线索。如果转录时同时使用了 GAME 和独立的人声轨音符识别器，再比较两个识别器在短音上的一致读数。每个起音只配对一次，从初稿推导出的人声事件排除在外。模型会看到两个识别器在初稿中承担的角色。连续同音可能是两次发声，气声或弱辅音也可能让基频追踪失效。
-3. 将可疑位置按音高、起音偏移、漏写和多写分类，并在其余位置按时间抽查。所有候选分批交给模型。每批必须实际调用 `inspect_lead_cases` 读到每一项的测量才可提交。它还可用 `check_note_pitch` 在一至两路音频上核对音高，或用 `transcribe_passage` 在局部重跑 pYIN、Basic Pitch、GAME 或瞬态检测，可用方法取决于安装环境。原始音频在本机处理，模型接收带时间的测量结果。
-4. 每个结论保留录音秒数、小节、谱上音高或休止、候选音高、声学测量和模型理由。只剩混音时，其他乐器会干扰主唱归属，冲突保留待核。缺少可验证的音频、工具额度或足够的对话轮次时，系统明确标记自检不可用。
+1. Fundamental frequency and note onsets are measured again from the complete, verified audio. Pitch is estimated every 20 milliseconds, and the middle portion of each notated note is compared with the measured pitch contour. The measurements retain the counts of usable and strongly voiced frames, the median pitch deviation, and the range of pitch variation. Two stem files with identical content count as one source. Rests and the interiors of long notes are scanned automatically for notes the transcription may have missed.
+2. Spectral transients and the beginnings of stable-pitch segments both provide onset cues. If the transcription used both GAME and an independent note recognizer on the vocal stem, the review also checks where their readings agree on short notes. Each onset is matched only once, and vocal events derived from the initial transcription are excluded. The model sees what role each recognizer played in the initial transcription. Consecutive notes at the same pitch may be separate attacks, and breathy phonation or weak consonants can cause fundamental-frequency tracking to fail.
+3. Suspect locations are grouped by issue: pitch, onset offset, missing notes, or extra notes. The remaining locations are spot-checked at intervals across the timeline. All candidates go to the model in batches. Before submitting verdicts for a batch, the model must actually call `inspect_lead_cases` and read the measurements for every item. It can also use `check_note_pitch` to check pitch against one or two audio sources, or `transcribe_passage` to rerun pYIN, Basic Pitch, GAME, or transient detection on a short passage. The available methods depend on the installation. Raw audio is processed locally; the model receives timestamped measurements.
+4. Each verdict retains the timestamp in seconds, measure, notated pitch or rest, candidate pitch, acoustic measurements, and the model's reasoning. If only the mix is available, other instruments can make it difficult to tell which pitches belong to the lead vocal, so conflicting evidence is kept for further review. If verifiable audio, tool-call quota, or enough conversation turns are unavailable, the system explicitly marks the self-check as unavailable.
 
-每批最多审八项，可读取一批测量并追加局部核查。遇到模型输出被截断时，系统自动把该批对半拆开。连接中断时按配置重试，重启后复用已完成的批次。`generation.json` 绑定原录音、冻结主唱和审查报告，单列自检请求数、收到的费用回执数和回报金额。重新导出谱面和播放批注均在本机执行。[声学测量](../vibacappella/lead_audio.py) · [自检工具与判定](../vibacappella/lead_review.py)
+Each batch covers at most eight items. The model can read the measurements for the batch and follow up with checks on individual passages. If the model's output is truncated, the system automatically splits the batch in half. If the connection drops, the system retries according to the configuration; after a restart, it reuses completed batches. `generation.json` links the original recording, the frozen lead vocal, and the review report. It lists the number of self-check requests, the number of billing receipts received, and the reported amount separately. Both score re-export and annotation playback run locally. [Acoustic measurements](../vibacappella/lead_audio.py) · [Self-check tools and verdicts](../vibacappella/lead_review.py)
 
-## 怎么验证它真的查出了问题
+## How to verify that the self-check found real errors
 
-编曲及自检冻结后，`assess` 可接收另行保管的参考谱与对齐标注。旋律本身仍报告音高与起音命中、漏写与多写。自检另外统计查对几处、误报几处、还漏了几处，并区分“疑似错误”、把“证据不足”也送复核、以及全部自动候选三种口径。
+Once the arrangement and self-check are frozen, `assess` can receive the reference score and alignment annotations, which have been kept separate. The melody evaluation still reports pitch-and-onset matches, omissions, and extra notes. The self-check is scored separately: how many errors it correctly identified, how many false positives it reported, and how many errors it missed. These counts are reported for three review sets: suspected errors only, suspected errors plus cases marked “insufficient evidence,” and all automatically generated candidates.
 
-评价先一对一匹配正确音高与起音。余下同位置的不同音高记作音高错误，再寻找 250 毫秒内偏移的同音。余下的参考起音和谱中起音分别记作漏写与多写。判断类型和位置都正确才能算查对，漏写还须给出匹配的候选音高。已找对音高错误的位置另算候选音高是否也正确。同一个参考错误只计一次。未作逐音标注的录音只能报告检查覆盖与怀疑项数。两首不同调性、节拍和节奏的合成录音为四类错误提供可重复的独立测试。[逐项评价](../vibacappella/lead_review_evaluation.py) · [声学和流程测试](../tests/test_lead_review.py)
+The evaluation first matches notes one to one when both pitch and onset agree. Among the remaining notes, different pitches at the same position count as pitch errors. The evaluation then looks for notes of the same pitch whose onsets differ by no more than 250 milliseconds. Unmatched reference onsets count as omissions; unmatched score onsets count as extra notes. A detection counts as correct only if both the error type and location are correct. For an omission, the proposed pitch must also match. For a correctly located pitch error, the proposed pitch is scored separately. Each reference error is counted only once. For recordings without note-by-note annotations, only self-check coverage and the number of suspected issues can be reported. Two synthetic recordings with different keys, meters, and rhythms provide repeatable, independent tests of all four error types. [Item-by-item evaluation](../vibacappella/lead_review_evaluation.py) · [Acoustic and workflow tests](../tests/test_lead_review.py)
 
-两段合成测试都保留了一个正确音，各设一个错音、错位起音、漏写和多写。声学扫描在两段中均提取出四类线索。使用真实 Prime 模型时，4/4 片段有三处被判为疑似错误，模型把漏音留作待核。移调、加快且改变节奏的 3/4 片段四处都被判出。两次合计七处判对、零处误报。[4/4 测试记录](../../work/qa/live-lead-controls/4-0/evaluation.json) · [3/4 测试记录](../../work/qa/live-lead-controls/3-5/evaluation.json)
+Each synthetic test excerpt retained one correct note and included one wrong pitch, one displaced onset, one omission, and one extra note. The acoustic scan found evidence of all four error types in both excerpts. In the 4/4 excerpt, the live Prime model classified three cases as suspected errors and left the omitted note for review. In the 3/4 excerpt, which was transposed, sped up, and rhythmically altered, the model identified all four errors. Across both tests, it correctly identified seven errors with no false positives. [4/4 test log](../../work/qa/live-lead-controls/4-0/evaluation.json) · [3/4 test log](../../work/qa/live-lead-controls/3-5/evaluation.json)
 
-## 两首原录音的自检实测
+## Self-check results on the two original recordings
 
-两首歌均从完整 FLAC 重新分析并生成七个声部，复用了由同一原录音分离且经指纹核对的波形。《Everytime You Kissed Me》有两路人声分轨，《How Far I’ll Go》有一路。模型使用 Prime 上的 `z-ai/glm-5.4`。表中三种判断均来自模型对整首歌的复核。
+Both songs were reanalyzed from the full FLAC recordings to generate seven vocal parts for each. The analysis reused waveforms separated from the corresponding original recording and verified by audio fingerprinting. “Everytime You Kissed Me” has two vocal stems, and “How Far I’ll Go” has one. The model used was `z-ai/glm-5.4` on Prime. All three assessment categories in the table come from the model’s review of each song in full.
 
-| 录音 | 谱中起音 | 模型复核位置 | 疑似错误 | 证据不足 | 倾向原谱 | 自检已回报费用（美元） |
+| Recording | Onsets in score | Locations reviewed by model | Suspected error | Insufficient evidence | Original score favored | Reported self-check cost (USD) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | [Everytime You Kissed Me](../runs/lead-reviewed-eykm/exports/revision-00001-render-003/lead-review.html) | 374 | 90 | 32 | 25 | 33 | 0.19590504 |
 | [How Far I’ll Go](../runs/verified-lead-how-far/exports/revision-00001-render-003/lead-review.html) | 276 | 108 | 43 | 27 | 38 | 0.26209336 |
 
-两首共 198 项判断，每一项都留有对应波形测量的工具读取记录。模型另外完成了 19 次局部音高校验、6 次局部转录和 3 次录音证据查询。两首最终版的自检共有 85 次模型请求，83 次返回费用，合计 0.45799840 美元。《How Far I’ll Go》缺少独立的逐音标注，43 个疑点可供复听。[How Far 的冻结记录](../../work/evaluation/lead-review-how-far.json)
+Across the two songs, the model made 198 assessments. Each has a tool log showing that the model read the corresponding waveform measurements. The model also performed 19 local pitch checks, 6 local transcriptions, and 3 queries for evidence from the recordings. The self-checks on the final versions of the two songs used 85 model requests; 83 returned cost data, totaling USD 0.45799840. “How Far I’ll Go” has no independent note-by-note annotations; 43 flagged locations are available for listening review. [Frozen record for How Far](../../work/evaluation/lead-review-how-far.json)
 
-《Everytime You Kissed Me》总谱冻结后，用已对齐的艺术家主唱谱核对了两个保留片段。按音高和起音必须同时匹配的口径，新旧两版在 120 个参考起音中均命中 92 个，漏写 28 个，多写 33 个。单看起音，两版均命中 102 个。把同一个音的错音或起音偏移各计一次，共有 44 个可定位的转录错误。不同口径下的自检结果如下。
+After the full score for “Everytime You Kissed Me” was frozen, two held-out excerpts were checked against an aligned score of the artist’s lead vocal. When both pitch and onset had to match, the old and new versions each matched 92 of the 120 reference onsets, with 28 omissions and 33 extra notes. When only onset was considered, each version matched 102. Counting a wrong pitch or a displaced onset for a given note as a single error yielded 44 transcription errors that could be located. The self-check results for the different review sets are shown below.
 
-| 交给人复核的范围 | 提报 | 类型和位置均正确 | 误报 | 漏报 |
+| Cases sent for human review | Flagged | Correct type and location | False positives | Missed errors |
 | --- | ---: | ---: | ---: | ---: |
-| 模型判为疑似错误 | 10 | 6 | 4 | 38 |
-| 再加入证据不足 | 12 | 6 | 6 | 38 |
-| 全部有具体错误类型的声学候选 | 17 | 6 | 11 | 38 |
+| Model classified as suspected errors | 10 | 6 | 4 | 38 |
+| Also include cases with insufficient evidence | 12 | 6 | 6 | 38 |
+| All acoustic candidates assigned a specific error type | 17 | 6 | 11 | 38 |
 
-模型找出了 10 个错音位置中的 5 个，其中 3 个的首选候选音也正确。它还找出了 11 个漏音中的 1 个。7 个起音偏移和 16 个多写起音全部漏过。按类型和位置核对，报错精确率为 6/10，召回率为 6/44。候选阶段只覆盖了这 6 个真错，扩大到所有模型判断也没有多找回一项。默认流程的短板在于把真正可疑的起音送进复核，其余位置只有少量抽查。[与人工参考逐项对齐的结果](../../work/evaluation/lead-review-eykm.json)
+The model identified 5 of the 10 wrong-note locations. At 3 of those locations, its top-ranked pitch candidate was also correct. It also identified 1 of the 11 missing notes. It missed all 7 shifted onsets and all 16 extra notated onsets. Matching reported errors by both type and location gave a precision of 6/10 and a recall of 6/44. Only those 6 actual errors made it through the candidate stage; even when all model judgments were considered, no additional errors were recovered. The bottleneck in the default workflow is getting genuinely suspect onsets into review; other locations receive only occasional spot checks. [Item-by-item comparison with the human reference](../../work/evaluation/lead-review-eykm.json)
 
-两首歌的模型理由中检出了三处 MIDI 编号与英文音名不一致。下面的例子里，模型指出的 MIDI 音高与参考谱一致，英文音名却写错了。试听页保留原话，对理由中成对出现的音名和 MIDI 编号进行确定性核对，并可展开各路分轨的原始测量。下面的短录音先播放人声分轨，间隔 0.65 秒后播放冻结主唱谱的钢琴，截取范围相同。[5.75 秒对听](../../work/evaluation/eykm-lead-review-example.mp3) · [片段位置和声部指纹](../../work/evaluation/eykm-lead-review-example.json)
+Across the two songs, there were three instances in the model's explanations where a MIDI note number did not match the English note name. In the example below, the MIDI pitch the model cited matches the reference score, but the English note name is wrong. The listening page preserves the model's original wording, runs a deterministic check on each note name paired with a MIDI number in an explanation, and lets listeners expand the raw measurements for each stem. The short clip below plays the vocal stem first, followed after a 0.65-second gap by a piano rendering of the frozen lead-vocal score. Both cover the same excerpt. [5.75-second listening comparison](../../work/evaluation/eykm-lead-review-example.mp3) · [Excerpt location and vocal-part fingerprint](../../work/evaluation/eykm-lead-review-example.json)
 
-两首最终版包含自检和选配伴唱的已回报费用合计 0.52868040 美元。加入前期试跑、重复来源核查前的对照版本和两段合成录音，开发验证合计收到 1.06442800 美元的费用回执。两次未取得回执的请求金额未知。两首原曲的试听、导出和人工谱比对均在本机完成。
+The reported cost of the final versions of both songs, including self-checks and optional backing vocals, totaled $0.52868040. Including preliminary trial runs, comparison versions made before the duplicate-source check, and two synthetic recordings, cost receipts for development and validation totaled $1.06442800. Costs are unknown for two requests that returned no receipt. Listening checks, exports, and comparisons with the human-prepared scores for both original songs were all performed locally.
 
-142 项自动测试通过。两份总谱及各自的七份分谱通过 MusicXML 和 MIDI 逐音核对。实际浏览器验证了按时间定位、切换到同一乐句的人声及钢琴、查看测量和片段末尾停止。重新打开两个冻结报告均未产生模型调用。运行产物和试听音频保存在本机，分支保存通用代码、测试与实测汇总。
+142 automated tests passed. Both full scores and the seven individual parts for each passed note-by-note checks in both MusicXML and MIDI. Testing in a real browser confirmed that listeners could seek to a time, switch between vocal and piano playback of the same phrase, and inspect measurements, and that playback stopped at the end of the excerpt. Reopening the two frozen reports triggered no model calls. Run artifacts and listening audio are stored locally; the branch contains the general-purpose code, tests, and a summary of the measured results.

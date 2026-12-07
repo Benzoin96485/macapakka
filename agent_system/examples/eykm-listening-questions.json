@@ -1,11 +1,11 @@
 [
-  {"bars":[9,9],"layer":"keyboard","reason":"听琶音由低到高的三个起音。最低音落在哪里，哪一次检测可能只是同时发生的声音？"},
-  {"bars":[44,59],"layer":"flute","reason":"逐句跟唱长笛。哪些起音、延长和收尾应该交给口哨？"},
-  {"bars":[98,113],"layer":"backing","reason":"听无词人声如何叠入。能否把每位歌手的旋律从进入一直跟到收尾？"},
-  {"bars":[114,138],"layer":"lead","reason":"桥段的前景由谁接过？对齐的独唱谱出现空白时，录音里还有哪条线在继续？"},
-  {"bars":[114,138],"layer":"backing","reason":"桥段的伴唱在哪里进入、收声或把乐句移交到另一音区？"},
-  {"bars":[139,145],"layer":"keyboard","reason":"器乐过渡中能辨认出哪一个音型？哪些起音构成它的轮廓？"},
-  {"bars":[144,146],"layer":"bass","reason":"听转调前后的低音、落点与停顿。哪些连接来自原曲，哪些留给人声设计？"},
-  {"bars":[182,191],"layer":"backing","reason":"尾部的重复唱句由哪些声部先后加入，又怎样收尾？"},
-  {"bars":[192,198],"layer":"keyboard","reason":"钢琴尾奏有哪些低音、旋律起音和停顿？人声需要保住哪些呼吸与留白？"}
+  {"bars":[9,9],"layer":"keyboard","reason":"Listen for the three ascending attacks of the arpeggio. Where does the lowest note land, and which detection might belong to another sound at the same time?"},
+  {"bars":[44,59],"layer":"flute","reason":"Sing along with the flute phrase by phrase. Which attacks, sustains, and releases should the whistle carry?"},
+  {"bars":[98,113],"layer":"backing","reason":"Listen to the wordless voices entering in layers. Can you follow each singer's melody from entry to release?"},
+  {"bars":[114,138],"layer":"lead","reason":"Who takes the foreground in the bridge? When the aligned solo score falls silent, which line continues in the recording?"},
+  {"bars":[114,138],"layer":"backing","reason":"Where do the backing voices enter, release, or pass the phrase to another register during the bridge?"},
+  {"bars":[139,145],"layer":"keyboard","reason":"Which figure can you distinguish in the instrumental transition? Which attacks define its contour?"},
+  {"bars":[144,146],"layer":"bass","reason":"Listen to the bass, arrivals, and rests around the modulation. Which connections come from the recording, and which are left to the vocal arranger?"},
+  {"bars":[182,191],"layer":"backing","reason":"Which voices join the repeated phrase near the end, in what order, and how do they finish?"},
+  {"bars":[192,198],"layer":"keyboard","reason":"Which bass notes, melodic attacks, and rests can you hear in the piano outro? Where should the singers preserve room to breathe or leave silence?"}
 ]

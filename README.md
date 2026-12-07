@@ -1,13 +1,13 @@
 # macapakka
 
-Generate a seven-part a cappella score and rehearsal audio from a recording. The arranger reads vocal attacks, keyboard lines, bass and harmony from the recording. The director assigns each phrase, writes chord changes and vocal figures, then revises the first score using its rendered parts and the original recording measurements. The rehearsal page plays the same bars in the original recording, first reading and final ensemble. [Design and commands](agent_system/docs/RECORDING_REDUCTION.md) · [主唱自检与对听](agent_system/docs/LEAD_REVIEW.md) · [两首重编、试听与逐项核对](agent_system/docs/PHRASE_SCORE_EVALUATION.md)
+Generate a seven-part a cappella score and rehearsal audio from a recording. The arranger identifies vocal attacks, keyboard lines, the bass line, and the harmony in the recording. The director assigns each phrase, notates chord changes and vocal figures, then revises the initial score using audio renders of its parts and measurements from the original recording. On the rehearsal page, you can hear the same bars in the original recording, the first reading, and the final ensemble performance. [Design and commands](agent_system/docs/RECORDING_REDUCTION.md) · [Lead vocal self-check and comparative listening](agent_system/docs/LEAD_REVIEW.md) · [Two songs: rearrangements, listening samples, and item-by-item checks](agent_system/docs/PHRASE_SCORE_EVALUATION.md)
 
 ## Development entry points
 
-- [《Everytime You Kissed Me》笛声与接句复核](agent_system/docs/STABILITY_REVIEW.md) traces the reported notes to their sources and compares the regenerated score with the artist’s arrangement.
+- [Checking the flute line and phrase handoffs in “Everytime You Kissed Me”](agent_system/docs/STABILITY_REVIEW.md) traces the reported notes to their sources and compares the regenerated score with the artist’s arrangement.
 
-- [《Everytime You Kissed Me》七声部重编](agent_system/docs/SCORE_FIRST_EVALUATION.md) includes the editable MuseScore score, an offline listening comparison, and the held-out transcription results.
-- [先写谱、后演奏的编曲调研](agent_system/docs/SCORE_FIRST_RESEARCH.md) compares the frozen arrangement with an artist's score and tests a score-first MuseScore workflow.
+- [Seven-part rearrangement of “Everytime You Kissed Me”](agent_system/docs/SCORE_FIRST_EVALUATION.md) includes the editable MuseScore score, an offline listening comparison, and the held-out transcription results.
+- [A study of arranging workflows: scoring before performance](agent_system/docs/SCORE_FIRST_RESEARCH.md) compares the frozen arrangement with an artist's score and tests a score-first MuseScore workflow.
 - [`agent_system/`](agent_system/README.md): current source, installation, configuration, and usage.
 - [`agent_system/vibacappella/`](agent_system/vibacappella/): audio analysis, arrangement, validation, and export.
 - [`agent_system/tests/`](agent_system/tests/): offline tests.

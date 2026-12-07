@@ -1,43 +1,43 @@
-# 《Everytime You Kissed Me》前奏与全曲和声复核
+# Everytime You Kissed Me: Intro and Full-Score Harmony Review
 
-从原始 FLAC 重新生成 194 小节、七个声部。女高用 G4–C5 弱起，其他歌手等到下一小节才进入。前十小节有 24 个带录音来源的旋律起音，女高 21 个、女中 3 个。上一稿为 0 个。第 2 小节女高唱 E♭5–C5–E♭5，下面三个声部各持一个音三拍。八段对听可以在原录音、上一稿、新稿和人工谱之间按音乐位置切换。[前奏试听](../runs/rolled-phrases-eykm/evaluation/前奏.mp3) · [八段同步对听](../runs/rolled-phrases-eykm/evaluation/listening.html) · [MuseScore 总谱](../runs/rolled-phrases-eykm/exports/revision-00001-render-002/scores/Full_Score.mscz)
+All seven vocal parts were regenerated from the original FLAC across 194 measures. The soprano sings G4–C5 as a pickup; the other singers enter in the next measure. The first ten measures contain 24 melodic onsets traceable to the recording: 21 in the soprano and 3 in the mezzo-soprano. The previous draft had 0. In measure 2, the soprano sings E♭5–C5–E♭5 while each of the three lower voices sustains a single note for three beats. Across eight excerpts, you can switch between the original recording, the previous draft, the new draft, and the hand-arranged score at the same musical position. [Listen to the intro](../runs/rolled-phrases-eykm/evaluation/%E5%89%8D%E5%A5%8F.mp3) · [Compare eight synchronized excerpts](../runs/rolled-phrases-eykm/evaluation/listening.html) · [MuseScore full score](../runs/rolled-phrases-eykm/exports/revision-00001-render-002/scores/Full_Score.mscz)
 
-## 总谱里的几个落点
+## Key Moments in the Full Score
 
-| 新版小节 | 实际唱法与录音依据 |
+| Measures in the new version | Vocal writing and evidence from the recording |
 | --- | --- |
-| 1–7 | 第 2、3、5 小节分别落在 Cm、Gm、E♭。中间一版把它们改成了 A♭、E♭、A♭，上声部的共同音不足以确定新根音。终稿保留第一遍录音转写的根音，第 7 小节仍允许 B♭ 在第二拍变成 B♭7。 |
-| 8–10 | 第 8 小节女中先唱 A♭4，女高在第二拍后半进入 C5。第 9 小节原录音拉长至约 5.4 秒，两种和弦识别都未给出标签，伴奏分轨能辨出 G、B、D。四部在第一拍合上 G 大和弦，然后分次收音。第 10 小节女高按三拍唱 G4–B4–D5。 |
-| 75–76、137–140 | 女高在 75→76 从 G4 下行纯四度到 D4。137–139 的男低保持 G2，第 138 小节上方延入的 G 音有了同根低音。140 第一拍 Dm，第二拍进入 B♭。 |
-| 146–147 | 第 146 小节立住 F 大和弦。进入 C♯ 小调时，女中从 C4 上行到 C♯4，男高从 A3 下行到 G♯3。伴唱先给出根音和五度，主唱在第三拍唱出小三音 E4。 |
-| 190、194 | 第 190 小节男低为 A2–C♯3，后半小节的两个录音读法有分歧。第 194 小节四部同起 F♯ 大三和弦，持满三拍，一起收声。 |
+| 1–7 | Measures 2, 3, and 5 land on Cm, Gm, and E♭, respectively. An intermediate draft changed these to A♭, E♭, and A♭, but the common tones in the upper voices were not enough to establish the new roots. The final draft keeps the roots from the first transcription of the recording, while still allowing B♭ to become B♭7 on beat two of measure 7. |
+| 8–10 | In measure 8, the mezzo-soprano sings A♭4 first, and the soprano enters on C5 in the second half of beat two. Measure 9 stretches to about 5.4 seconds in the original recording. Neither chord-recognition method returned a label, but G, B, and D are audible in the accompaniment stem. The four voices come together on a G major chord on beat one, then stagger their releases. In measure 10, the soprano sings G4–B4–D5, one note per beat. |
+| 75–76, 137–140 | At 75→76, the soprano descends a perfect fourth from G4 to D4. The bass holds G2 through measures 137–139, providing a G root beneath the upper-voice G sustained into measure 138. Measure 140 begins on Dm and moves to B♭ on beat two. |
+| 146–147 | Measure 146 firmly establishes F major. As the music moves into C♯ minor, the mezzo-soprano rises from C4 to C♯4 and the tenor descends from A3 to G♯3. The backing voices establish the root and fifth before the lead supplies the minor third, E4, on beat three. |
+| 190, 194 | The bass sings A2–C♯3 in measure 190; the two readings of the recording disagree on the second half of the measure. In measure 194, all four voices enter together on an F♯ major triad, sustain it for the full three beats, and release together. |
 
-小节号按系统总谱，音名均为实音。逐小节的数据含起音、延音、角色和录音来源。[前奏、转调与结尾的逐音记录](../runs/rolled-phrases-eykm/evaluation/intro-and-harmony.json)
+Measure numbers follow the system's full score, and all pitches are given at concert pitch. The measure-by-measure data identify note onsets, sustained notes, vocal roles, and recording sources. [Note-by-note log of the intro, modulation, and ending](../runs/rolled-phrases-eykm/evaluation/intro-and-harmony.json)
 
-## 逐音对照
+## Note-by-Note Comparison
 
-人工谱的 MIDI 用同一条录音对齐曲线映射到两个版本。下表的完整命中要求音高相同、起音相差不超过 95 毫秒，每个音只用一次。一个起音相符但音高错误的音会分别记为一次漏音和一次多音。前奏比较的是两份谱各自的女高，人工编配的声部分工也会影响这一项。
+The MIDI from the hand-arranged score was mapped to both versions using the same recording-alignment curve. In the table below, a full match requires identical pitches and onsets no more than 95 milliseconds apart. Each note can be matched only once. A note with a matching onset but the wrong pitch counts as both one missing note and one extra note. The intro comparison pairs the soprano lines from the two scores, so the way the human arranger distributed the material among the voices also affects this metric.
 
-| 片段及版本 | 参考音数 | 谱中起音 | 仅要求起音的匹配数 | 音高和起音同时匹配 | 漏音 | 多音 |
+| Excerpt and version | Reference notes | Notated onsets | Matches by onset alone | Matches by both pitch and onset | Missed notes | Extra notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1–10 女高，上一稿 | 27 | 9 | 6 | 0 | 27 | 9 |
-| 1–10 女高，终稿 | 27 | 21 | 16 | 15 | 12 | 6 |
-| 113–136 笛子，上一稿 | 66 | 57 | 36 | 17 | 49 | 40 |
-| 113–136 笛子，终稿 | 66 | 58 | 36 | 18 | 48 | 40 |
-| 预留主唱片段，上一稿 | 120 | 123 | 103 | 93 | 27 | 30 |
-| 预留主唱片段，终稿 | 120 | 124 | 103 | 93 | 27 | 31 |
+| 1–10 soprano, previous draft | 27 | 9 | 6 | 0 | 27 | 9 |
+| 1–10 soprano, final draft | 27 | 21 | 16 | 15 | 12 | 6 |
+| 113–136 flute, previous draft | 66 | 57 | 36 | 17 | 49 | 40 |
+| 113–136 flute, final draft | 66 | 58 | 36 | 18 | 48 | 40 |
+| Held-out lead vocal excerpt, previous draft | 120 | 123 | 103 | 93 | 27 | 30 |
+| Held-out lead vocal excerpt, final draft | 120 | 124 | 103 | 93 | 27 | 31 |
 
-前奏 15 个完整命中的起音偏差中位数为 44 毫秒。笛子对比含人工谱的装饰音，仍有不少短音和起音位置需要复核。[笛子逐音对照](../runs/rolled-phrases-eykm/evaluation/wind-contour.pdf) · [独立测试片段](../runs/rolled-phrases-eykm/evaluation/comparison.json)
+For the 15 notes in the intro that matched in both pitch and onset, the median onset deviation was 44 milliseconds. The flute comparison includes ornaments from the manually prepared score; many short notes and onset timings still need review. [Note-by-note flute comparison](../runs/rolled-phrases-eykm/evaluation/wind-contour.pdf) · [Independent test excerpt](../runs/rolled-phrases-eykm/evaluation/comparison.json)
 
-## 和声与声部进行
+## Harmony and Voice Leading
 
-全曲 580 个拍点中，原混音和伴奏分轨的两个和弦识别器在 450 拍上同意大、小三和弦的根音和性质。终稿在 437 拍上两项都符合，其余 13 拍保留同根开放和声。上一稿在相同拍点上有 45 拍的根音或性质不同。这项检查使用了编曲时也能读到的证据，另外 130 拍仍需依靠原录音、谱面与听辨。
+Of the 580 beats in the piece, the two chord recognizers, one analyzing the original mix and the other the accompaniment stem, agreed on both root and quality for major or minor triads on 450 beats. The final draft matched both on 437 beats and retained open harmonies with the same root on the remaining 13. On 45 of those same 450 beats, the previous draft differed in root or quality. This check used evidence that was also available during arranging. The other 130 beats still need to be assessed using the original recording, the score, and critical listening.
 
-全曲没有触发“柱式和声多出起音”或“连续三个极快起音”的伴唱告警。第 131 小节第一拍，主唱 D5 延在 E♭3 男低上，仍有大七度色彩。第 158 小节女高和第 161 小节男低各有一次六度跳进，第 189 小节第二拍女高 D4 短暂低于女中 F♯4。[全部谱面检查](../runs/rolled-phrases-eykm/validation.json)
+The backing vocals triggered neither the “extra onset in block chords” warning nor the “three onsets in rapid succession” warning anywhere in the piece. On beat one of bar 131, the lead sustains D5 over E♭3 in the bass, retaining the major-seventh color. The soprano in bar 158 and the bass in bar 161 each leap a sixth. On beat two of bar 189, the soprano's D4 briefly falls below the alto's F♯4. [All score checks](../runs/rolled-phrases-eykm/validation.json)
 
-## 共用系统与复现
+## Shared System and Reproducibility
 
-- 滚奏上方有独立线条时，选择有录音依据的主音、经过音或内声长音。唱这条线的人可以先休止或提前收音，自动和声给其余歌手分配持音。改换根音时需要和弦读法、实际低音或足以拼出另一和弦的上方材料支持。[滚奏读法](../vibacappella/rolled_harmony.py) · [声部实现](../vibacappella/vocal_score.py)
-- 转调和接句的改写会读到已证实的持续低音及其内声部。允许换气和动态变化，拦住会抹掉已测得的长音或覆盖其和声的改写。40 处结构位置都经过写谱与独立读回，其中 17 处是系统识别出的调性变化。[段落编配与复核回执](../runs/rolled-phrases-eykm/exports/revision-00001-render-002/passage-writing.json)
-- 本次复用了同一录音经校验的全长人声、伴奏和笛子分离波形。从原录音重新测量节拍、音高、声部材料，生成全部七个声部。旧谱和人工谱只参加冻结后的比较。中间一稿也已单独保留。旧版 EYKM 和 HFIG 均通过原决策的整谱重演。[生成来源](../runs/rolled-phrases-eykm/generation.json) · [中间稿](../runs/rolled-phrases-first-eykm/evaluation/intro-and-harmony.json)
-- MuseScore 原生回放的 1,820 个起音均与冻结谱对应，24 页总谱与 111 个导出文件已校验。208 项测试通过，含不同调性、速度与拍型的音乐用例。本次 Astra 的 239 次请求收到 237 份计费回执，合计 15.35 美元，两次请求没有金额回执。[原生回放与计费核对](../runs/rolled-phrases-eykm/evaluation/release.json)
+- When an independent line sits above a roll, choose a principal note, a passing tone, or a sustained inner-voice note supported by the recording. The singer taking that line can start with a rest or release a note early; automatic harmonization assigns sustained notes to the remaining singers. A change of root must be supported by the chord interpretation, the actual bass note, or enough material in the upper voices to spell a different chord. [Interpreting rolls](../vibacappella/rolled_harmony.py) · [Realizing the vocal parts](../vibacappella/vocal_score.py)
+- Rewrites of modulations and phrase transitions take the verified sustained bass and its accompanying inner voices into account. Breaths and dynamic changes are allowed, but rewrites that would erase a measured sustained note or mask its harmony are blocked. All 40 structural points were notated and independently read back from the score; at 17 of them, the system identified a change of key. [Section arranging and verification record](../runs/rolled-phrases-eykm/exports/revision-00001-render-002/passage-writing.json)
+- This run reused the verified full-length waveforms for the vocals, accompaniment, and flute, all separated from the same recording. All seven vocal parts were generated from fresh measurements of the beat, pitches, and part material in the original recording. The old score and the manually prepared score were used only for comparison after the new score was frozen. An intermediate draft was also saved separately. The earlier versions of EYKM and HFIG both passed a full-score replay of the original decisions. [Generation sources](../runs/rolled-phrases-eykm/generation.json) · [Intermediate draft](../runs/rolled-phrases-first-eykm/evaluation/intro-and-harmony.json)
+- All 1,820 note onsets in MuseScore's native playback matched the frozen score. The 24-page full score and 111 exported files were verified. All 208 tests passed, including musical test cases in different keys, tempos, and meters. The 239 Astra requests in this run yielded 237 billing receipts totaling 15.35 US dollars; two requests had no receipt stating an amount. [Native playback and billing reconciliation](../runs/rolled-phrases-eykm/evaluation/release.json)

@@ -1,68 +1,68 @@
-# 两首原录音的编曲对照
+# Comparing arrangements of two original recordings
 
-这次重做改善了两个可复核的问题。每个乐句都有至少两种实际写出来、可以在原录音同一位置对听的配法。两首歌都减少了换气过晚和声部同音重叠。主唱转录的改善很有限，声部工作量也有新的问题。两份总谱的状态均为待真人听审的排练稿。
+This rework made two verifiable improvements. Each phrase now has at least two written-out settings that can be auditioned against the same passage in the original recording. Both songs have fewer instances of late breaths and fewer unison overlaps between parts. Improvements to the lead vocal transcription were limited, and new issues have emerged with the workload across parts. Both full scores are rehearsal drafts pending review by human listeners.
 
-## 原录音与比较方法
+## Original recordings and comparison method
 
-《Everytime You Kissed Me》从整首 FLAC 重新运行 BS-RoFormer 和 Demucs。《How Far I’ll Go》从整首 FLAC 重新运行默认的六轨 Demucs。这一轮先冻结实验版，再打开艺术家谱和原先留出的录音时间窗评估。最终版重新读入两份 FLAC，复用本次刚算出的分轨波形，从头估计节拍、音符、和声与乐句，再编写全部七个声部。实验版和最终版的原录音、分轨指纹以及所有音乐分析表逐项一致。两次均由录音确定小节和段落。
+For “Everytime You Kissed Me,” BS-RoFormer and Demucs were rerun on the full FLAC file. For “How Far I’ll Go,” Demucs was rerun on the full FLAC file in its default six-stem configuration. In this round, the experimental versions were frozen before the artist scores and the previously held-out recording windows were opened for evaluation. For the final versions, both FLAC files were read in again. The stem waveforms computed in this round were reused, but beats, notes, harmony, and phrasing were estimated from scratch before all seven parts were written. The experimental and final versions matched item for item on the original recordings, stem fingerprints, and all music analysis tables. In both runs, measure and section boundaries were determined from the recordings.
 
-比较对象是原工作区保存的 `eykm-astra-composer-01` 和 `how-far-ill-go-composer-01`。这些旧版使用当时已有的分轨。本次生成读取的旧谱与参考谱清单均为空。只有评估命令接收艺术家谱和对齐标注，入口会校验音频、冻结总谱和整谱验证记录的指纹。[评估方法](../vibacappella/assessment.py) · [对齐标注格式](DATA_FORMAT.md)
+The comparison used `eykm-astra-composer-01` and `how-far-ill-go-composer-01`, saved in the original workspace. Those earlier versions used the stems available at the time. For this generation run, the lists of earlier scores and reference scores to read were both empty. Only the evaluation command takes the artist scores and alignment annotations as inputs. On entry, it verifies the fingerprints of the audio, the frozen full scores, and the whole-score validation records. [Evaluation method](../vibacappella/assessment.py) · [Alignment annotation format](DATA_FORMAT.md)
 
-## 主唱和口哨究竟写对了多少
+## How accurately were the lead vocal and whistle transcribed?
 
-《Everytime You Kissed Me》有可对齐的艺术家参考。主唱的两个保留片段位于原录音 190.43–201.86 秒和 213.29–270.43 秒，口哨片段位于 79–91 秒。音高须完全相同，起音容差为 95 毫秒。同一个起音最多匹配一次。漏写和多写按音高与起音同时命中计算，单独的起音命中可包含音高错误。
+“Everytime You Kissed Me” has an artist reference score that can be aligned with the recording. The two held-out lead vocal excerpts span 190.43–201.86 seconds and 213.29–270.43 seconds in the original recording; the whistle excerpt spans 79–91 seconds. Pitch must match exactly, and the onset tolerance is 95 milliseconds. Each onset can be matched at most once. Missed and extra notes are counted using matches on both pitch and onset. Onset-only matches may include notes with the wrong pitch.
 
-| 声部与版本 | 参考起音 | 谱中起音 | 音高和起音均命中 | 只检查起音时命中 | 漏写 | 多写 |
+| Part and version | Reference onsets | Onsets in score | Pitch and onset matches | Matches when checking onset only | Missed notes | Extra notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 主唱，旧版 Astra | 120 | 126 | 92 | 102 | 28 | 34 |
-| 主唱，实验版 | 120 | 125 | 89 | 99 | 31 | 36 |
-| 主唱，最终版 | 120 | 125 | 92 | 102 | 28 | 33 |
-| 口哨，旧版、实验版与最终版各自的结果 | 25 | 23 | 20 | 20 | 5 | 3 |
+| Lead vocal, earlier Astra version | 120 | 126 | 92 | 102 | 28 | 34 |
+| Lead vocal, experimental version | 120 | 125 | 89 | 99 | 31 | 36 |
+| Lead vocal, final version | 120 | 125 | 92 | 102 | 28 | 33 |
+| Whistle, same results for the earlier, experimental, and final versions | 25 | 23 | 20 | 20 | 5 | 3 |
 
-实验版在两种声学测量一致时，把起音移到相邻的十六分音符。把旧的主旋律写法应用到同一份新分析，命中立即从 89 恢复到 92。因此最终版把这类冲突交给听审。《Everytime You Kissed Me》留下 15 个可定位的起音，《How Far I’ll Go》留下 3 个。相同规则在不同调、速度、拍号及节奏的测试片段上也走过了完整的前景声部写谱路径。这些参照片段已经用于取舍这条规则，独立新录音仍需另行验证。[实验对照](../../work/evaluation/eykm-foreground-control.json) · [跨材料回归测试](../tests/test_reduction.py)
+When the two acoustic measurements agreed, the experimental version shifted the onset to an adjacent sixteenth-note position. Applying the old lead-melody notation method to the same new analysis immediately brought the match count back up from 89 to 92. The final version therefore leaves conflicts of this kind for review by ear. That left 15 identifiable onsets in “Everytime You Kissed Me” and 3 in “How Far I’ll Go.” The same rule was also tested through the entire foreground-part notation workflow on excerpts with different keys, tempos, meters, and rhythms. Since these reference excerpts informed the decision on the rule, it still needs separate validation on independent new recordings. [Experimental comparison](../../work/evaluation/eykm-foreground-control.json) · [Cross-material regression tests](../tests/test_reduction.py)
 
-按整份艺术家谱的印刷顺序合并延音、比较实际音高，女中音独唱共有 324 次起音。旧版按顺序对上 282 次，最终版对上 281 次。这个数忽略时值，只衡量音高顺序。《Everytime You Kissed Me》的新旧两版和艺术家谱都是 195 小节、3/4 拍。口哨在艺术家谱中有 120 次起音，最终版有 52 次，片段上的 20/25 也不能代表整条口哨声部。《How Far I’ll Go》只有录音和旧版对照，本次没有独立逐音标签。[主唱与口哨明细](../../work/evaluation/eykm-release.json)
+Following the printed order of the complete artist’s score, counting tied notes as single events and comparing sounding pitches, the mezzo-soprano solo has 324 onsets. The old version matched 282 in sequence; the final version matched 281. This count ignores durations and measures only pitch order. The old version, the final version, and the artist’s score for “Everytime You Kissed Me” all have 195 measures in 3/4 time. The whistle part has 120 onsets in the artist’s score and 52 in the final version; the excerpt result of 20/25 is not representative of the full whistle part either. For “How Far I’ll Go,” only the recording and the old version were available for comparison; there were no independent note-by-note annotations for this evaluation. [Lead vocal and whistle breakdown](../../work/evaluation/eykm-release.json)
 
-## 配器、呼吸和声部负担
+## Voicing, breathing, and vocal workload
 
-| 指标 | Everytime 旧版 | Everytime 最终版 | How Far 旧版 | How Far 最终版 |
+| Metric | Everytime old version | Everytime final version | How Far old version | How Far final version |
 | --- | ---: | ---: | ---: | ---: |
-| 小节 / 自动分出的乐句 | 195 / 35 | 195 / 36 | 56 / 10 | 56 / 11 |
-| 换气间隔过长的警告 | 13 | 2 | 7 | 3 |
-| 至少两个声部唱同一音高的时间（秒） | 18.014 | 0.853 | 8.125 | 1.098 |
-| 小二度、大七度或小九度暴露时间（秒） | 20.878 | 17.183 | 3.642 | 2.202 |
-| 同时发声的 SATB 声部数均值 | 2.909 | 2.868 | 2.397 | 2.701 |
-| 声部负担警告 | 4 | 6 | 2 | 5 |
-| 写入总谱的主题起音 / 该版检测出的主题起音 | 74 / 91 | 79 / 79 | 0 / 3 | 5 / 5 |
+| Measures / automatically segmented phrases | 195 / 35 | 195 / 36 | 56 / 10 | 56 / 11 |
+| Warnings for excessive time between breaths | 13 | 2 | 7 | 3 |
+| Time with at least two parts singing the same pitch (seconds) | 18.014 | 0.853 | 8.125 | 1.098 |
+| Exposure time for minor seconds, major sevenths, or minor ninths (seconds) | 20.878 | 17.183 | 3.642 | 2.202 |
+| Mean number of SATB parts sounding simultaneously | 2.909 | 2.868 | 2.397 | 2.701 |
+| Vocal workload warnings | 4 | 6 | 2 | 5 |
+| Theme onsets notated in the full score / theme onsets detected by that version | 74 / 91 | 79 / 79 | 0 / 3 | 5 / 5 |
 
-主题指标检验识别出来的主题能否抵达谱面。分轨与识别的结果决定分母，它无法衡量原曲主题有多少被漏检。两个最终版共 47 句，41 句有三种实际不同的配法，6 句有两种。模型重新选稿也会改变全曲的疏密，所以表中伴唱差异包含自动编配与选稿两部分。
+The theme metric tests whether detected thematic material makes it into the score. Source separation and recognition determine the denominator, so the metric cannot show how much of the original theme went undetected. Across the two final versions, there were 47 phrases: 41 had three genuinely distinct voicing options, and 6 had two. The model’s choice of a different draft can also change the textural density across the piece, so the backing-vocal differences in the table reflect both automatic arranging and draft selection.
 
-《Everytime You Kissed Me》的两处长句分别在主唱与 Alto 声部，另有两处人声打击乐快速重复警告。艺术家谱的女高音有 456 次起音，最终版有 74 次。《How Far I’ll Go》的女高音从旧版 26 次起音降到 6 次。音符数量没有美学目标值，这种分布值得听审时专门比较。两首最终版还分别有 154 和 51 个待确认和弦。三种伴唱写法、十六分音符网格和缺少主唱歌词对齐仍限制可表达的内容。[Everytime 逐句试听](../runs/release-eykm/exports/revision-00001-render-002/review.html) · [How Far 逐句试听](../runs/release-how-far/exports/revision-00001-render-002/review.html)
+In “Everytime You Kissed Me,” one long phrase occurs in the lead and the other in the alto part. The vocal percussion part also has two warnings for rapid repetition. The soprano part has 456 note onsets in the artist's score and 74 in the final version. In “How Far I’ll Go,” the soprano onset count dropped from 26 in the old version to 6. There is no aesthetic target for note counts, but this distribution deserves a focused comparison during the listening review. The final versions of the two songs also have 154 and 51 chords awaiting confirmation, respectively. The three backing-vocal patterns, the sixteenth-note grid, and the lack of lyric alignment in the lead part still limit what the arrangements can express. [Everytime phrase-by-phrase playback](../runs/release-eykm/exports/revision-00001-render-002/review.html) · [How Far phrase-by-phrase playback](../runs/release-how-far/exports/revision-00001-render-002/review.html)
 
-## 模型与开销
+## Models and costs
 
-下表采用 Prime 实际返回的金额，只计算模型推理费用。
+The table below uses the amounts Prime actually returned and includes only model inference costs.
 
-| 录音与版本 | 模型 | 请求数 | Token | 美元 |
+| Recording and version | Model | Requests | Tokens | USD |
 | --- | --- | ---: | ---: | ---: |
-| Everytime 旧版 | openai/gpt-6.2-astra | 40 | 512,463 | 3.71730516 |
-| Everytime 实验版 | z-ai/glm-5.4 | 6 | 35,793 | 0.05207120 |
-| Everytime 最终版 | z-ai/glm-5.4 | 6 | 36,226 | 0.04528616 |
-| How Far 旧版 | openai/gpt-6.2-astra | 12 | 57,791 | 0.84491768 |
-| How Far 实验版 | z-ai/glm-5.4 | 2 | 8,415 | 0.01410200 |
-| How Far 最终版 | z-ai/glm-5.4 | 2 | 8,262 | 0.01345920 |
+| Everytime, old version | openai/gpt-6.2-astra | 40 | 512,463 | 3.71730516 |
+| Everytime, experimental version | z-ai/glm-5.4 | 6 | 35,793 | 0.05207120 |
+| Everytime, final version | z-ai/glm-5.4 | 6 | 36,226 | 0.04528616 |
+| How Far, old version | openai/gpt-6.2-astra | 12 | 57,791 | 0.84491768 |
+| How Far, experimental version | z-ai/glm-5.4 | 2 | 8,415 | 0.01410200 |
+| How Far, final version | z-ai/glm-5.4 | 2 | 8,262 | 0.01345920 |
 
-两个最终版共 0.05874536 美元。含两个实验版本次共 0.12491856 美元。试听、排版、导出与参考谱评估都在本机运行。[Everytime 账单及校验结果](../../work/evaluation/eykm-release.json) · [How Far 账单及校验结果](../../work/evaluation/how-far-release.json)
+The two final versions cost a total of 0.05874536 USD. Including the two experimental versions, the total for this run was 0.12491856 USD. Playback, score layout, export, and reference score evaluation all ran locally. [Everytime billing and validation results](../../work/evaluation/eykm-release.json) · [How Far billing and validation results](../../work/evaluation/how-far-release.json)
 
-## 试听与复查
+## Playback and review
 
-逐句试听页可以在疏编、持续和声、应答与本机原录音之间切换。选择“待核起音”会从原录音靠近争议起音的位置播放。两份总谱各有七份分谱，五个有音高的人声使用钢琴，口哨使用长笛，VP 使用鼓组。另有一段同音色、同增益对照，截取《Everytime You Kissed Me》原录音 190.43–201.86 秒，先播放旧编曲，间隔 0.8 秒后播放最终版。[约 24 秒的新旧对照](../../work/evaluation/eykm-release.mp3)
+The phrase-by-phrase listening page lets you switch between the sparse arrangement, sustained harmony, call and response, and the local copy of the original recording. Selecting “Onset to verify” starts playback of the original recording near the disputed onset. Each of the two full scores has seven individual parts. The five pitched vocal parts use piano sounds, the whistle part uses a flute sound, and VP uses a drum kit. A separate comparison uses identical sounds and gain settings for the passage at 190.43–201.86 seconds in the original recording of Everytime You Kissed Me. It plays the old arrangement first, followed by the final version after a 0.8-second gap. [Old and new arrangements compared (about 24 seconds)](../../work/evaluation/eykm-release.mp3)
 
-131 项自动测试通过。两份导出各核对了 108 个文件的指纹，八组 MusicXML 与 MIDI 均与各自的冻结谱一致。总谱和分谱合计 61 页，已渲染检查。实际浏览器验证了跳句、同位置切换到原录音、句末停止、重播以及定位待核起音。
+131 automated tests passed. File fingerprints were verified for 108 files in each of the two exports. All eight sets of MusicXML and MIDI files matched their respective frozen scores. The full scores and individual parts totaled 61 pages, all of which were rendered and checked. Testing in an actual browser confirmed that users could skip between phrases, switch to the original recording at the same playback position, replay a phrase, and jump to an onset marked for verification. It also confirmed that playback stopped at the end of each phrase.
 
-| 文件身份 | Everytime You Kissed Me | How Far I’ll Go |
+| File identifier | Everytime You Kissed Me | How Far I’ll Go |
 | --- | --- | --- |
-| 原始 FLAC 的 SHA-256 | `cd778800ffa27af355596d968563eba26520a95cd367935b2f0952778505b2db` | `db89cba907ac96e084e7fa2fbbbd0e34990745dc4b5e69c55cb865552283563e` |
-| 最终版总谱数据的 SHA-256 | `b768e5f1a9fb920d9e6cbb29f626c24da446d4449d80731fecf41d8e05d70533` | `f3b73e271b935631d17b6a5c2b47f595377f0e4f411ccd80d5589bfe7fdcfa45` |
+| SHA-256 of the original FLAC file | `cd778800ffa27af355596d968563eba26520a95cd367935b2f0952778505b2db` | `db89cba907ac96e084e7fa2fbbbd0e34990745dc4b5e69c55cb865552283563e` |
+| SHA-256 of the final full-score data | `b768e5f1a9fb920d9e6cbb29f626c24da446d4449d80731fecf41d8e05d70533` | `f3b73e271b935631d17b6a5c2b47f595377f0e4f411ccd80d5589bfe7fdcfa45` |
 
-本页的运行结果、试听、艺术家谱和原录音保存在本机。分支保存通用代码、测例、复核方法和汇总结果。[生成和复查命令](RECORDING_REDUCTION.md)
+The run results, audio previews, artist scores, and original recordings for this page are stored locally. The branch contains the general-purpose code, test cases, verification methods, and summary results. [Generation and verification commands](RECORDING_REDUCTION.md)

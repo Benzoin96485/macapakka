@@ -1,8 +1,8 @@
 # Rebuilding the recording arranger
 
-The earlier three-take evaluation covers held-out attacks, vocal workload and provider cost. [两首原录音的结果与试听](REBUILD_EVALUATION.md)
+The earlier three-take evaluation covers held-out attacks, vocal workload and provider cost. [Results and listening samples for both original recordings](REBUILD_EVALUATION.md)
 
-New runs compare the lead with local vocal measurements during transcription and again in the context of the full arrangement. The separate `review-lead` command inspects an analyzed recording or a saved score. [主唱自检与复听](LEAD_REVIEW.md)
+New runs compare the lead with local vocal measurements during transcription and again in the context of the full arrangement. The separate `review-lead` command inspects an analyzed recording or a saved score. [Lead vocal self-check and playback review](LEAD_REVIEW.md)
 
 ## What broke in the previous design
 
